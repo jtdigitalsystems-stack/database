@@ -32,3 +32,33 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# ==========================================
+# ELECTRON DESKTOP APP - GENERATED FILES
+# ==========================================
+
+# Dependencies
+desktop/node_modules/
+
+# Packaged applications and installers
+desktop/out/
+desktop/dist/
+desktop/make/
+
+# Electron build artifacts
+desktop/*.exe
+desktop/*.nupkg
+desktop/*.msi
+desktop/*.blockmap
+
+# ==========================================
+# UNNECESSARY ROOT-LEVEL GENERATED FOLDERS
+# ==========================================
+
+/desktopcd/
+/desktopnpm/
+/electron/
+/init/
+/install/
+/--save-dev/
+/-ynpm/

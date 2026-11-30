@@ -201,32 +201,43 @@ main{max-width:1500px;margin:auto;padding:22px clamp(12px,3vw,34px) 40px}
     if (/SUPPRESSED|DETECTABLE/.test(raw)) return "Suppressed";
     return "Unknown";
   }
+  function savedVlStatus(rec) {
+    // Use the saved VL STATUS field displayed in dbv3 as the source of truth.
+    const raw = text(rec.r, [
+      "vlStatus", "VL Status", "vl_status", "viralLoadStatus",
+      "latestVlStatus", "latestVLStatus", "viral_load_status"
+    ], text(rec.d, [
+      "vlStatus", "VL Status", "vl_status", "viralLoadStatus",
+      "latestVlStatus", "latestVLStatus", "viral_load_status"
+    ], ""));
+    const value = norm(raw);
+    if (!value || value === "unknown") return "Unknown";
+    if (/undetectable|undetected/.test(value)) return "Undetectable";
+    if (/not suppressed|unsuppressed/.test(value)) return "Not Suppressed";
+    if (/suppressed/.test(value)) return "Suppressed";
+    return "Unknown";
+  }
+
   function vlSummary(rec, asOf) {
-    // Count/classify VL only when a dated historical VL record exists and has a result.
-    // A standalone current VL Result value without a corresponding date/history is not evidence of a prior test.
+    // Date-based cascade metrics remain date-based; saved VL STATUS is the
+    // source of truth for status counts, matching the VL STATUS shown in dbv3.
     const history=allVlRecords(rec)
       .filter(v=>v.date && v.date<=asOf && String(v.result ?? "").trim() !== "" && String(v.result ?? "").trim() !== "—")
       .sort((a,b)=>b.date-a.date);
     const latest=history[0]||null;
-    const windowStart=new Date(asOf); windowStart.setFullYear(windowStart.getFullYear()-1); windowStart.setDate(windowStart.getDate()+1);
+    const windowStart=new Date(asOf);
+    windowStart.setFullYear(windowStart.getFullYear()-1);
+    windowStart.setDate(windowStart.getDate()+1);
     const recent=history.find(v=>v.date>=windowStart)||null;
     const currentMonth=history.some(v=>v.date.getFullYear()===asOf.getFullYear() && v.date.getMonth()===asOf.getMonth());
     const alive=/alive on art|active/.test(norm(rec.outcome));
     const continuing=/continuing/.test(norm(text(rec.d,["artStatus"],text(rec.r,["artStatus"],""))));
     const naive=history.length===0;
-    // Reference cascade: alive on ART only; naive clients and continuing clients
-    // whose latest VL is older than 12 months are eligible. A test in the
-    // reporting month counts in both eligible and tested.
     const eligible=alive && (naive || (continuing && latest && latest.date<windowStart) || currentMonth);
     const tested=alive && !!recent;
-    // VL Status comes from the actual VL Result value, but only when paired with
-    // a dated historical record on or before the report date. Do not count a
-    // standalone VL Result field when no dated VL history exists.
-    const qualifyingRecord = recent || latest;
-    const resultValue = qualifyingRecord ? qualifyingRecord.result : "";
-    const status = qualifyingRecord ? vlOutcome(resultValue) : "Unknown";
-    const hasResult = !!qualifyingRecord && String(resultValue ?? "").trim() !== "" && resultValue !== "—";
-    const statusCountable = alive && hasResult && status !== "Unknown";
+
+    const status = savedVlStatus(rec);
+    const statusCountable = alive && status !== "Unknown";
     return {
       eligible,
       tested,
@@ -235,7 +246,7 @@ main{max-width:1500px;margin:auto;padding:22px clamp(12px,3vw,34px) 40px}
       suppressed:statusCountable && (status==="Suppressed"||status==="Undetectable"),
       notSuppressed:statusCountable && status==="Not Suppressed",
       latest,
-      resultValue
+      resultValue: recent?.result || latest?.result || rec.vlValue
     };
   }
   function refillCategory(rec, asOf) {

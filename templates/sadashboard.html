@@ -596,6 +596,79 @@
 
                     </div>
 
+                    <!-- TENANT PROFILE REPAIR -->
+                    <div class="border border-amber-200 bg-amber-50/50 rounded-lg p-3 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div>
+                                <h3 class="text-[10px] font-extrabold uppercase tracking-wide text-amber-800">
+                                    Tenant Profile Integrity Check
+                                </h3>
+                                <p class="text-[9px] text-amber-700 mt-0.5">
+                                    Find central staff records whose tenant Firestore profile is missing.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                id="btn-preview-repair"
+                                onclick="previewMissingTenantProfiles()"
+                                class="shrink-0 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white px-3 py-2 rounded-md text-[10px] font-bold uppercase transition"
+                            >
+                                Scan Profiles
+                            </button>
+                        </div>
+
+                        <div id="repair-preview-status" class="text-[10px] text-slate-500">
+                            Select a facility, then scan to check its tenant profiles. This scan is read-only.
+                        </div>
+
+                        <div id="repair-preview-summary" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            <div class="bg-white border border-amber-100 rounded p-2">
+                                <div class="text-[9px] uppercase text-slate-400 font-bold">Missing</div>
+                                <div id="repair-count-missing" class="text-base font-extrabold text-amber-700">0</div>
+                            </div>
+                            <div class="bg-white border border-slate-100 rounded p-2">
+                                <div class="text-[9px] uppercase text-slate-400 font-bold">Present</div>
+                                <div id="repair-count-present" class="text-base font-extrabold text-slate-700">0</div>
+                            </div>
+                            <div class="bg-white border border-slate-100 rounded p-2">
+                                <div class="text-[9px] uppercase text-slate-400 font-bold">Auth Missing</div>
+                                <div id="repair-count-auth" class="text-base font-extrabold text-slate-700">0</div>
+                            </div>
+                            <div class="bg-white border border-slate-100 rounded p-2">
+                                <div class="text-[9px] uppercase text-slate-400 font-bold">Needs Review</div>
+                                <div id="repair-count-invalid" class="text-base font-extrabold text-rose-700">0</div>
+                            </div>
+                        </div>
+
+                        <div class="border border-slate-200 rounded-md bg-white overflow-hidden">
+                            <div class="px-2.5 py-2 bg-slate-50 border-b border-slate-200 text-[9px] uppercase font-bold text-slate-500">
+                                Missing tenant profiles eligible for restoration
+                            </div>
+                            <div class="max-h-40 overflow-y-auto">
+                                <table class="w-full text-left text-[10px]">
+                                    <thead class="bg-white sticky top-0 border-b border-slate-100 text-slate-400 uppercase">
+                                        <tr>
+                                            <th class="px-2.5 py-2">Staff</th>
+                                            <th class="px-2.5 py-2">Role</th>
+                                            <th class="px-2.5 py-2 text-right">Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="repair-preview-body" class="divide-y divide-slate-100">
+                                        <tr>
+                                            <td colspan="3" class="p-3 text-center text-slate-400 italic">
+                                                No scan has been performed.
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <p class="text-[9px] leading-relaxed text-slate-500">
+                            Restoration only recreates the missing Firestore profile. It does not create or reset a Firebase Auth account, and it will not overwrite an existing profile. Records without a verified tenant Auth account require manual review.
+                        </p>
+                    </div>
+
                 </div>
 
             </section>
@@ -1503,6 +1576,9 @@ const token = await currentSuperAdmin.getIdToken();
                     activeFacilityId =
                         facility.id;
 
+                    resetRepairPreview(
+                        `Ready to scan ${facility.facility_name || facility.id}.`
+                    );
 
                     updateFacilitySelectionUI(
                         facility
@@ -1673,6 +1749,8 @@ const token = await currentSuperAdmin.getIdToken();
             ).textContent =
                 "Bound: Select Facility";
 
+
+            resetRepairPreview();
 
             document.getElementById(
                 "users-table-body"
@@ -2428,6 +2506,139 @@ const token = await currentSuperAdmin.getIdToken();
             return button;
         }
 
+
+
+        // =====================================================
+        // TENANT USER PROFILE REPAIR
+        // =====================================================
+
+        function resetRepairPreview(message = "Select a facility, then scan to check its tenant profiles. This scan is read-only.") {
+            const status = document.getElementById("repair-preview-status");
+            const summary = document.getElementById("repair-preview-summary");
+            const tbody = document.getElementById("repair-preview-body");
+            const button = document.getElementById("btn-preview-repair");
+            if (status) status.textContent = message;
+            if (summary) summary.classList.add("hidden");
+            if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="p-3 text-center text-slate-400 italic">No scan has been performed.</td></tr>`;
+            if (button) button.disabled = !activeFacilityId;
+        }
+
+        window.previewMissingTenantProfiles = async function () {
+            if (!activeFacilityId || activeFacilityId === "master") {
+                alert("Select a facility before scanning tenant profiles.");
+                return;
+            }
+
+            const button = document.getElementById("btn-preview-repair");
+            const status = document.getElementById("repair-preview-status");
+            const tbody = document.getElementById("repair-preview-body");
+            const summary = document.getElementById("repair-preview-summary");
+            const scannedFacilityId = activeFacilityId;
+
+            button.disabled = true;
+            button.textContent = "Scanning...";
+            status.textContent = "Checking central registry, tenant Firestore, and tenant Firebase Auth. This may take a moment.";
+            tbody.innerHTML = `<tr><td colspan="3" class="p-3 text-center text-slate-400">Scanning selected facility...</td></tr>`;
+            summary.classList.add("hidden");
+
+            try {
+                const response = await superAdminFetch("/api/users/repair-preview", {
+                    method: "GET",
+                    cache: "no-store"
+                });
+                const data = await readJsonResponse(response, "Unable to scan tenant profiles.");
+                if (!data.success) throw new Error(data.error || "Unable to scan tenant profiles.");
+
+                if (activeFacilityId !== scannedFacilityId || data.facility_id !== scannedFacilityId) {
+                    throw new Error("The selected facility changed during the scan. Please scan again.");
+                }
+
+                const counts = data.summary || {};
+                document.getElementById("repair-count-missing").textContent = counts.missing_profiles ?? 0;
+                document.getElementById("repair-count-present").textContent = counts.already_present ?? 0;
+                document.getElementById("repair-count-auth").textContent = counts.tenant_auth_missing ?? 0;
+                document.getElementById("repair-count-invalid").textContent = counts.invalid_or_unverified_registry_records ?? 0;
+                summary.classList.remove("hidden");
+
+                const missing = Array.isArray(data.missing_profiles) ? data.missing_profiles : [];
+                tbody.innerHTML = "";
+
+                if (!missing.length) {
+                    tbody.innerHTML = `<tr><td colspan="3" class="p-3 text-center text-emerald-700 font-semibold">No eligible missing profiles found.</td></tr>`;
+                } else {
+                    missing.forEach((user) => {
+                        const tr = document.createElement("tr");
+                        tr.className = "hover:bg-amber-50/50";
+
+                        const staffCell = document.createElement("td");
+                        staffCell.className = "px-2.5 py-2";
+                        const name = document.createElement("div");
+                        name.className = "font-bold text-slate-700";
+                        name.textContent = user.name || "Unnamed staff";
+                        const email = document.createElement("div");
+                        email.className = "text-[9px] text-slate-400 break-all";
+                        email.textContent = user.email || "";
+                        staffCell.append(name, email);
+
+                        const roleCell = document.createElement("td");
+                        roleCell.className = "px-2.5 py-2 text-slate-600";
+                        roleCell.textContent = user.position || user.permission || "Staff";
+
+                        const actionCell = document.createElement("td");
+                        actionCell.className = "px-2.5 py-2 text-right";
+                        const repairButton = document.createElement("button");
+                        repairButton.type = "button";
+                        repairButton.className = "bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white px-2 py-1 rounded text-[9px] font-bold";
+                        repairButton.textContent = "Restore";
+                        repairButton.addEventListener("click", () => repairMissingTenantProfile(user.email, user.name));
+                        actionCell.appendChild(repairButton);
+                        tr.append(staffCell, roleCell, actionCell);
+                        tbody.appendChild(tr);
+                    });
+                }
+                status.textContent = `Scan complete for ${scannedFacilityId}. ${missing.length} profile(s) can be safely restored.`;
+            } catch (error) {
+                console.error("❌ Tenant profile repair preview failed:", error);
+                status.textContent = error.message;
+                tbody.innerHTML = `<tr><td colspan="3" class="p-3 text-center text-rose-600 font-semibold">${escapeHtml(error.message)}</td></tr>`;
+            } finally {
+                button.disabled = !activeFacilityId;
+                button.textContent = "Scan Profiles";
+            }
+        };
+
+        window.repairMissingTenantProfile = async function (email, displayName = "") {
+            if (!activeFacilityId || !email) {
+                alert("Select a facility and a valid staff record.");
+                return;
+            }
+
+            const confirmed = confirm(
+                `Restore the missing tenant Firestore profile for ${displayName || email} (${email})?\n\n` +
+                "This only recreates the Firestore profile. It does not create or reset the Firebase Auth account."
+            );
+            if (!confirmed) return;
+
+            const scannedFacilityId = activeFacilityId;
+            try {
+                const response = await superAdminFetch("/api/users/repair-missing-profile", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email })
+                });
+                const data = await readJsonResponse(response, "Unable to restore the tenant profile.");
+                if (!data.success) throw new Error(data.error || "Unable to restore the tenant profile.");
+
+                alert(data.message || `Tenant profile restored for ${email}.`);
+                if (activeFacilityId === scannedFacilityId) {
+                    await loadUsersList(scannedFacilityId);
+                    await previewMissingTenantProfiles();
+                }
+            } catch (error) {
+                console.error("❌ Tenant profile repair failed:", error);
+                alert(error.message);
+            }
+        };
 
         // =====================================================
         // USER FORM RESET

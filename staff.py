@@ -3,6 +3,7 @@ import json
 import secrets
 import time
 import hmac
+import hashlib
 import re
 import io
 import csv
@@ -3654,6 +3655,257 @@ def prep_upload_page():
 def logout():
     session.clear()
     return redirect(url_for("login_page"))
+
+# =========================================================
+# SHARED CLIENT IDENTITY / QR CIPHER ENGINE
+# Added as an isolated module. Existing ART/PrEP routes are unchanged.
+# =========================================================
+
+QR_IDENTITY_COLLECTION = "client_identities"
+QR_IDENTITY_INDEX_COLLECTION = "client_identity_index"
+
+
+def qr_identity_index_id(facility_id, client_code):
+    """Create a stable private index key; this is NOT the QR cipher."""
+    raw = f"{str(facility_id).strip()}::{str(client_code).strip().casefold()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def qr_collect_program_records(db, program):
+    """Read a program's existing documents and index them by Client Code."""
+    collection_map = {
+        "ART": ("clients_demographics", "clients_registry"),
+        "PREP": ("prep_demographics", "prep_registry"),
+    }
+    if program not in collection_map:
+        raise ValueError("Unsupported program.")
+
+    records = {}
+    for collection_name in collection_map[program]:
+        for snapshot in db.collection(collection_name).stream():
+            data = snapshot.to_dict() or {}
+            client_code = str(data.get("generated_serial_code") or "").strip()
+            if not client_code or client_code == "---":
+                continue
+
+            key = client_code.casefold()
+            entry = records.setdefault(key, {
+                "client_code": client_code,
+                "document_id": snapshot.id,
+                "collections": [],
+                "ambiguous": False,
+                "conflicting_document_ids": [],
+            })
+
+            # Demographics and registry should point to the same UIC.
+            # Different IDs for the same program + Client Code are flagged.
+            if entry["document_id"] != snapshot.id:
+                entry["ambiguous"] = True
+                if snapshot.id not in entry["conflicting_document_ids"]:
+                    entry["conflicting_document_ids"].append(snapshot.id)
+
+            if collection_name not in entry["collections"]:
+                entry["collections"].append(collection_name)
+
+    return records
+
+
+def qr_resolve_and_store_identity(
+    db,
+    facility_id,
+    client_code,
+    art_records=None,
+    prep_records=None,
+):
+    """Link existing ART/PrEP document IDs under one Firestore identity ID."""
+    client_code = str(client_code or "").strip()
+    if not client_code or client_code == "---":
+        return None, "Invalid Client Code."
+
+    if art_records is None:
+        art_records = qr_collect_program_records(db, "ART")
+    if prep_records is None:
+        prep_records = qr_collect_program_records(db, "PREP")
+
+    key = client_code.casefold()
+    art_record = art_records.get(key)
+    prep_record = prep_records.get(key)
+
+    if not art_record and not prep_record:
+        return None, "No existing ART or PrEP record found."
+    if art_record and art_record.get("ambiguous"):
+        return None, "Multiple ART document IDs found for this Client Code."
+    if prep_record and prep_record.get("ambiguous"):
+        return None, "Multiple PrEP document IDs found for this Client Code."
+
+    # ART and PrEP document IDs are allowed to differ. Client Code links them.
+    index_id = qr_identity_index_id(facility_id, client_code)
+    index_ref = db.collection(QR_IDENTITY_INDEX_COLLECTION).document(index_id)
+    identity_collection = db.collection(QR_IDENTITY_COLLECTION)
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def get_or_create_identity_ref(txn):
+        index_snapshot = index_ref.get(transaction=txn)
+        if index_snapshot.exists:
+            index_data = index_snapshot.to_dict() or {}
+            identity_id = str(index_data.get("identity_document_id") or "").strip()
+            if not identity_id:
+                raise ValueError("Identity index is incomplete.")
+            return identity_collection.document(identity_id)
+
+        # Firestore generates the actual cipher document ID.
+        new_identity_ref = identity_collection.document()
+        txn.set(new_identity_ref, {
+            "facility_id": facility_id,
+            "client_code": client_code,
+            "created_at": firestore.SERVER_TIMESTAMP,
+        })
+        txn.set(index_ref, {
+            "identity_document_id": new_identity_ref.id,
+            "facility_id": facility_id,
+            "created_at": firestore.SERVER_TIMESTAMP,
+        })
+        return new_identity_ref
+
+    try:
+        identity_ref = get_or_create_identity_ref(transaction)
+    except Exception as exc:
+        return None, str(exc) or "Unable to create shared identity."
+
+    identity_snapshot = identity_ref.get()
+    if not identity_snapshot.exists:
+        return None, "Shared identity document is missing."
+
+    identity_data = {
+        "facility_id": facility_id,
+        "client_code": client_code,
+        "art_document_id": art_record["document_id"] if art_record else None,
+        "prep_document_id": prep_record["document_id"] if prep_record else None,
+        "programs": [
+            name for name, record in (("ART", art_record), ("PREP", prep_record))
+            if record
+        ],
+        "updated_at": firestore.SERVER_TIMESTAMP,
+    }
+    identity_ref.set(identity_data, merge=True)
+
+    return {
+        "cipher": identity_ref.id,
+        "client_code": client_code,
+        "art_document_id": identity_data["art_document_id"],
+        "prep_document_id": identity_data["prep_document_id"],
+        "programs": identity_data["programs"],
+    }, None
+
+
+@app.route("/api/qr/identity/backfill", methods=["POST"])
+def qr_identity_backfill():
+    """Backfill shared identities for existing clients in this facility."""
+    context, error = get_art_staff_context()
+    if error:
+        return error
+
+    if not (verify_art_csrf_token() or verify_prep_csrf_token()):
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+
+    try:
+        facility_id = context["facility_id"]
+        db = art_get_tenant_db(facility_id)
+
+        # Read the four source collections once, not once per client.
+        art_records = qr_collect_program_records(db, "ART")
+        prep_records = qr_collect_program_records(db, "PREP")
+        all_keys = set(art_records) | set(prep_records)
+
+        processed = 0
+        created_or_updated = 0
+        skipped = []
+
+        for key in all_keys:
+            art_record = art_records.get(key)
+            prep_record = prep_records.get(key)
+            source_record = art_record or prep_record
+            client_code = source_record["client_code"]
+            processed += 1
+
+            if art_record and art_record.get("ambiguous"):
+                skipped.append({"client_code": client_code, "reason": "Ambiguous ART document IDs."})
+                continue
+            if prep_record and prep_record.get("ambiguous"):
+                skipped.append({"client_code": client_code, "reason": "Ambiguous PrEP document IDs."})
+                continue
+
+            result, problem = qr_resolve_and_store_identity(
+                db,
+                facility_id,
+                client_code,
+                art_records=art_records,
+                prep_records=prep_records,
+            )
+            if problem:
+                skipped.append({"client_code": client_code, "reason": problem})
+            else:
+                created_or_updated += 1
+
+        return jsonify({
+            "success": True,
+            "processed": processed,
+            "created_or_updated": created_or_updated,
+            "skipped_count": len(skipped),
+            "skipped": skipped[:100],
+            "skipped_truncated": len(skipped) > 100,
+        }), 200
+
+    except Exception:
+        app.logger.exception("QR identity backfill failed")
+        return jsonify({
+            "success": False,
+            "error": "Unable to complete identity backfill.",
+        }), 503
+
+
+@app.route("/api/qr/identity/<cipher>", methods=["GET"])
+def qr_identity_lookup(cipher):
+    """Resolve a QR cipher for the authenticated staff laptop only."""
+    context, error = get_art_staff_context()
+    if error:
+        return error
+
+    cipher = str(cipher or "").strip()
+    if not cipher or len(cipher) > 150 or "/" in cipher:
+        return jsonify({"success": False, "error": "Invalid QR cipher."}), 400
+
+    try:
+        db = art_get_tenant_db(context["facility_id"])
+        identity_snapshot = (
+            db.collection(QR_IDENTITY_COLLECTION).document(cipher).get()
+        )
+        if not identity_snapshot.exists:
+            return jsonify({"success": False, "error": "Client identity not found."}), 404
+
+        identity = identity_snapshot.to_dict() or {}
+        if identity.get("facility_id") != context["facility_id"]:
+            return jsonify({"success": False, "error": "Identity does not belong to this facility."}), 403
+
+        return jsonify({
+            "success": True,
+            "cipher": identity_snapshot.id,
+            "client_code": identity.get("client_code"),
+            "art_document_id": identity.get("art_document_id"),
+            "prep_document_id": identity.get("prep_document_id"),
+            "programs": identity.get("programs", []),
+        }), 200
+
+    except Exception:
+        app.logger.exception("QR identity lookup failed")
+        return jsonify({"success": False, "error": "Unable to resolve QR identity."}), 503
+
+
+# =========================================================
+# END SHARED CLIENT IDENTITY / QR CIPHER ENGINE
+# =========================================================
+
 
 # =========================================================
 # RUN

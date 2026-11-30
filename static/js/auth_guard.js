@@ -1,11 +1,17 @@
+
 /*
  * auth_guard.js
- * Server-authoritative staff session guard for the multi-tenant Flask system.
+ * Server-authoritative staff session guard
+ * for the multi-tenant Flask system.
  *
- * IMPORTANT:
+ * SECURITY:
  * - Flask /api/staff/me is the authorization source.
  * - localStorage is UI metadata only.
- * - This file does not initialize Firebase or read Firestore directly.
+ * - No direct Firestore access.
+ * - All authenticated staff roles can access /facility.
+ * - Viewer and Editor are read-only on the Facility page.
+ * - Admin and SuperAdmin retain facility management access.
+ * - Backend authorization remains mandatory.
  */
 
 function clearStoredAuthorization() {
@@ -14,29 +20,37 @@ function clearStoredAuthorization() {
     localStorage.removeItem("user_position");
 }
 
+
+// =====================================================
+// UI ROLE HELPERS
+// =====================================================
+
 window.getUserClearance = function () {
     return localStorage.getItem("user_clearance") || "Viewer";
 };
 
 window.hasWriteAccess = function () {
-    return ["SuperAdmin", "Admin", "Editor"].includes(window.getUserClearance());
+    return ["SuperAdmin", "Admin", "Editor"].includes(
+        window.getUserClearance()
+    );
 };
 
 window.hasAdminAccess = function () {
-    return ["SuperAdmin", "Admin"].includes(window.getUserClearance());
+    return ["SuperAdmin", "Admin"].includes(
+        window.getUserClearance()
+    );
 };
 
 window.hasFacilityManagementAccess = function () {
-    return ["Admin", "SuperAdmin"].includes(window.getUserClearance());
+    return ["Admin", "SuperAdmin"].includes(
+        window.getUserClearance()
+    );
 };
 
-function isFacilityManagementPage() {
-    return window.location.pathname.replace(/\/+$/, "") === "/facility";
-}
 
-function redirectToHub() {
-    window.location.href = "/hub";
-}
+// =====================================================
+// SERVER-AUTHORITATIVE STAFF SESSION GUARD
+// =====================================================
 
 async function initializeFacilityAuthGuard() {
     try {
@@ -44,42 +58,95 @@ async function initializeFacilityAuthGuard() {
             method: "GET",
             credentials: "same-origin",
             cache: "no-store",
-            headers: { "Accept": "application/json" }
+            headers: {
+                "Accept": "application/json"
+            }
         });
 
+        // Invalid or expired server session
         if (!response.ok) {
             clearStoredAuthorization();
-            window.location.href = "/login";
+            window.location.replace("/login");
             return;
         }
 
         const data = await response.json();
+
         if (!data.success || !data.staff) {
             clearStoredAuthorization();
-            window.location.href = "/login";
+            window.location.replace("/login");
             return;
         }
 
         const staff = data.staff;
-        const validRoles = ["Viewer", "Editor", "Admin", "SuperAdmin"];
-        if (!staff.uid || !staff.email || !staff.facility_id || !validRoles.includes(staff.clearance)) {
+
+        const validRoles = [
+            "Viewer",
+            "Editor",
+            "Admin",
+            "SuperAdmin"
+        ];
+
+        // Validate authoritative staff session data
+        if (
+            !staff.uid ||
+            !staff.email ||
+            !staff.facility_id ||
+            !validRoles.includes(staff.clearance)
+        ) {
             clearStoredAuthorization();
-            window.location.href = "/login";
+            window.location.replace("/login");
             return;
         }
 
-        localStorage.setItem("user_name", staff.name || "Staff");
-        localStorage.setItem("user_clearance", staff.clearance);
-        localStorage.setItem("user_position", staff.position || "Staff");
+        // Store UI metadata only.
+        // Never use localStorage as backend authorization.
+        localStorage.setItem(
+            "user_name",
+            staff.name || "Staff"
+        );
 
-        if (isFacilityManagementPage() && !["Admin", "SuperAdmin"].includes(staff.clearance)) {
-            redirectToHub();
-            return;
-        }
+        localStorage.setItem(
+            "user_clearance",
+            staff.clearance
+        );
+
+        localStorage.setItem(
+            "user_position",
+            staff.position || "Staff"
+        );
+
+
+        // =================================================
+        // FACILITY PAGE ACCESS
+        // =================================================
+        // All authenticated staff roles may access /facility.
+        //
+        // Viewer and Editor:
+        // - Read-only facility information.
+        // - No facility editing or staff management.
+        //
+        // Admin and SuperAdmin:
+        // - Facility management access.
+        //
+        // The Flask backend must independently enforce
+        // permissions on every protected API endpoint.
+        // =================================================
+
     } catch (error) {
+        console.error(
+            "Staff authentication guard error:",
+            error
+        );
+
         clearStoredAuthorization();
-        window.location.href = "/login";
+        window.location.replace("/login");
     }
 }
+
+
+// =====================================================
+// INITIALIZE GUARD
+// =====================================================
 
 initializeFacilityAuthGuard();

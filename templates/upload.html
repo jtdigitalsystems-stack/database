@@ -243,27 +243,6 @@
             { key: 'confirmatoryDate', label: 'Confirmatory Date', required: false, collection: 'Demographics' },
             { key: 'confirmatoryCode', label: 'RHIVDA/Confirmatory Code', required: false, collection: 'Demographics' },
 
-            // PrEP Demographics & STIs (1 to 5)
-            { key: 'prepDate', label: 'PrEP Enrollment Date', required: false, collection: 'PrEP Demographics' },
-            { key: 'prepStatus', label: 'PrEP Status', required: false, collection: 'PrEP Demographics' },
-            { key: 'prepDosage', label: 'PrEP Intended Dosage', required: false, collection: 'PrEP Demographics' },
-            { key: 'prepRegimen', label: 'PrEP Regimen', required: false, collection: 'PrEP Demographics' },
-            { key: 'serumCreatinine', label: 'Serum Creatinine (mg/dL)', required: false, collection: 'PrEP Demographics' },
-            { key: 'creatinineClearance', label: 'Creatinine Clearance (mL/min)', required: false, collection: 'PrEP Demographics' },
-            { key: 'weight', label: 'Weight (kg)', required: false, collection: 'PrEP Demographics' },
-            { key: 'gahtToggle', label: 'GAHT Active (True/False)', required: false, collection: 'PrEP Demographics' },
-            { key: 'gahtSpecify', label: 'GAHT Details', required: false, collection: 'PrEP Demographics' },
-            { key: 'sti_1_name', label: 'STI 1 Name', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_1_date', label: 'STI 1 Diagnosis Date', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_2_name', label: 'STI 2 Name', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_2_date', label: 'STI 2 Diagnosis Date', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_3_name', label: 'STI 3 Name', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_3_date', label: 'STI 3 Diagnosis Date', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_4_name', label: 'STI 4 Name', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_4_date', label: 'STI 4 Diagnosis Date', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_5_name', label: 'STI 5 Name', required: false, collection: 'PrEP (STI Log)' },
-            { key: 'sti_5_date', label: 'STI 5 Diagnosis Date', required: false, collection: 'PrEP (STI Log)' },
-
             // ART Registry Metrics
             { key: 'artEnrollmentDate', label: 'ART Enrollment Date', required: false, collection: 'Registry' },
             { key: 'artRegimen', label: 'ARV Regimen Type', required: false, collection: 'Registry' },
@@ -502,7 +481,6 @@
                 const demographics = {};
                 const registry = {};
                 const oiLogsTemp = {};
-                const stiLogsTemp = {};
                 let uicVal = '';
 
                 activeMappings.forEach(map => {
@@ -518,12 +496,6 @@
                         const fieldType = parts.slice(2).join('_');
                         if (!oiLogsTemp[index]) oiLogsTemp[index] = {};
                         oiLogsTemp[index][fieldType] = val;
-                    } else if (targetKey.startsWith('sti_')) {
-                        const parts = targetKey.split('_');
-                        const index = parts[1];
-                        const fieldType = parts.slice(2).join('_');
-                        if (!stiLogsTemp[index]) stiLogsTemp[index] = {};
-                        stiLogsTemp[index][fieldType] = val;
                     } else if ([
                         'lastName', 'firstName', 'middleName', 'suffix', 'sex', 'kp', 'bday',
                         'contactNumber', 'emailAddress', 'address', 'philhealthNumber', 'ohasisUrl',
@@ -531,9 +503,7 @@
                         'outDate', 'outTo', 't0Date', 't0Result', 'iptChecked', 'iptStart',
                         'iptEnd', 'cptChecked', 'cptStart', 'cptEnd', 'tbStatus', 'tbStart',
                         'tbEnd', 'confirmatoryStatus', 'confirmatoryResult', 'confirmatoryDate',
-                        'confirmatoryCode', 'dispenseDate', 'pillsDispensed', 'prepDate', 'prepStatus',
-                        'prepDosage', 'prepRegimen', 'serumCreatinine', 'creatinineClearance',
-                        'weight', 'gahtToggle', 'gahtSpecify'
+                        'confirmatoryCode', 'dispenseDate', 'pillsDispensed'
                     ].includes(targetKey)) {
                         demographics[targetKey] = val;
                     } else if ([
@@ -549,12 +519,6 @@
                     return (entry.type || entry.date) ? { type: entry.type || 'Unspecified', date: entry.date || '---' } : null;
                 }).filter(Boolean);
                 if (oiLogsArray.length) demographics.oiLogs = oiLogsArray;
-
-                const stiLogsArray = Object.keys(stiLogsTemp).sort((a, b) => Number(a) - Number(b)).map(i => {
-                    const entry = stiLogsTemp[i];
-                    return (entry.name || entry.date) ? { name: entry.name || 'Unspecified', date: entry.date || '---' } : null;
-                }).filter(Boolean);
-                if (stiLogsArray.length) demographics.stiLogs = stiLogsArray;
 
                 // The current staff.py schema stores these in ART demographics.
                 if (registry.artRegimen !== undefined) {
@@ -606,7 +570,7 @@
                         throw new Error(tokenData.error || `Could not retrieve CSRF token (HTTP ${tokenResponse.status}). Please sign in again.`);
                     }
 
-                    const response = await fetch('/api/batch-import-clients', {
+                    const response = await fetch('/api/art/batch-import', {
                         method: 'POST',
                         credentials: 'same-origin',
                         cache: 'no-store',

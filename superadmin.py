@@ -8,6 +8,8 @@ import re
 
 import secrets
 
+import traceback
+
 import hmac
 
 from datetime import datetime, timedelta
@@ -2915,53 +2917,27 @@ def _parse_firestore_rest_fields(fields_dict):
 @app.route('/api/users', methods=['GET'])
 @require_superadmin
 def list_users():
-    """
-    Lists users for the authenticated SuperAdmin's active facility.
+    """List staff assigned to the active facility from the Mother DB registry.
 
-    SECURITY:
-    - SuperAdmin authorization is mandatory.
-    - Facility context is controlled by the Flask session.
-    - Client-supplied facility_id is NOT trusted.
-    - The master node is never queried through this endpoint.
-    - Only the minimum staff fields required by the dashboard are returned.
+    Staff identity and facility assignment are centrally indexed in the Mother
+    DB's authorized_clinical_staff collection. Tenant databases hold facility
+    program data; this endpoint must not look for the central staff directory
+    inside a tenant project.
     """
-
     try:
-
-        # =====================================================
-        # 1. FIREBASE MASTER DB CHECK
-        # =====================================================
-
         if db_admin is None:
-
             return jsonify({
                 "success": False,
                 "error": "Firebase Admin SDK is unavailable."
             }), 500
 
-
-        # =====================================================
-        # 2. SERVER-CONTROLLED FACILITY CONTEXT
-        # =====================================================
-
-        facility_id = (
-            session.get("active_facility_id") or ""
-        )
-
+        # Facility context is server-controlled. Never trust a query-string
+        # facility_id for this operation.
         facility_id = str(
-            facility_id
+            session.get("active_facility_id") or ""
         ).strip()
 
-
-        # =====================================================
-        # 3. NEVER ALLOW MASTER / EMPTY TENANT CONTEXT
-        # =====================================================
-
-        if not facility_id or facility_id in [
-            "master",
-            "NONE SELECTED"
-        ]:
-
+        if not facility_id or facility_id in ("master", "NONE SELECTED"):
             return jsonify({
                 "success": False,
                 "error": (
@@ -2970,208 +2946,80 @@ def list_users():
                 )
             }), 400
 
-
-        # =====================================================
-        # 4. VERIFY FACILITY EXISTS IN MOTHER DB
-        # =====================================================
-
-        facility_ref = (
-            db_admin
-            .collection("facilities")
+        # Confirm that the selected facility is a registered Mother DB node.
+        facility_snapshot = (
+            db_admin.collection("facilities")
             .document(facility_id)
+            .get()
         )
 
-        facility_snapshot = facility_ref.get()
-
-
         if not facility_snapshot.exists:
-
             print(
                 "🚫 USER REGISTRY DENIED: "
                 f"Unknown facility [{facility_id}]"
             )
-
             return jsonify({
                 "success": False,
                 "error": "Selected facility does not exist."
             }), 404
 
-
-        # =====================================================
-        # 5. RESOLVE TENANT ADMIN SDK
-        # =====================================================
-
-        target_app, target_db = get_facility_admin_sdk(
-            facility_id
+        # IMPORTANT: authorized_clinical_staff is the Mother DB's central
+        # directory. Tenant databases do not necessarily contain this
+        # collection, so do not initialize/query the tenant SDK here.
+        staff_collection = db_admin.collection(
+            "authorized_clinical_staff"
         )
-
-        if target_app is None or target_db is None:
-            print(
-                "❌ TENANT USER REGISTRY SDK ERROR:",
-                f"Unable to initialize tenant Admin SDK "
-                f"for [{facility_id}]"
-            )
-
-            return jsonify({
-                "success": False,
-                "error": (
-                    "Unable to connect to the selected "
-                    "facility staff registry."
-                )
-            }), 502
-
-
-        # =====================================================
-        # 6. QUERY ONLY THE SELECTED TENANT
-        # =====================================================
-
-        documents = []
-
-        for snapshot in (
-            target_db
-            .collection("authorized_clinical_staff")
-            .stream()
-        ):
-            documents.append({
-                "name": snapshot.id,
-                "fields": snapshot.to_dict() or {}
-            })
-
-        # =====================================================
-        # 7. PARSE TENANT STAFF DOCUMENTS
-        # =====================================================
-        # `documents` already comes directly from the tenant
-        # Admin SDK stream above. Do NOT call response.json();
-        # there is no REST response in this Admin SDK path.
 
         users_list = []
+        total_docs = 0
+        skipped_missing_uid = 0
+        skipped_missing_email = 0
 
+        print("\n====================================")
+        print("SUPERADMIN MOTHER DB STAFF REGISTRY")
+        print("Facility:", facility_id)
+        print("Mother DB project:", getattr(db_admin, "project", "unknown"))
+        print("====================================")
 
-        for document in documents:
-
-            raw_fields = (
-                document
-                .get("fields", {})
-            )
-
-
-            parsed_data = (
-                raw_fields
-                if isinstance(raw_fields, dict)
-                else {}
-            )
-
-
-            document_name = (
-                document
-                .get("name", "")
-                .split("/")
-                [-1]
-            )
-
-
-            # -------------------------------------------------
-            # SECURITY: Ignore malformed records
-            # -------------------------------------------------
-
-            user_uid = str(
-                parsed_data
-                .get("uid", "")
-            ).strip()
-
-            user_email = str(
-                parsed_data
-                .get(
-                    "email",
-                    document_name
-                )
-            ).strip().lower()
-
-
-            if not user_uid or not user_email:
-
-                continue
-
-
-            # -------------------------------------------------
-            # SECURITY: Tenant identity must agree
-            # -------------------------------------------------
-
-            profile_facility_id = str(
-                parsed_data
-                .get(
-                    "facility_id",
-                    ""
-                )
-            ).strip()
-
-
-            if profile_facility_id != facility_id:
-
-                print(
-                    "⚠️ TENANT USER SKIPPED: "
-                    f"Profile facility mismatch "
-                    f"[{user_email}] → "
-                    f"[{profile_facility_id}] "
-                    f"expected [{facility_id}]"
-                )
-
-                continue
-
-
-            # -------------------------------------------------
-            # SAFE RESPONSE OBJECT
-            # -------------------------------------------------
-
-            users_list.append({
-
-                "email":
-                    user_email,
-
-                "uid":
-                    user_uid,
-
-                "lastNameFirstName":
-                    parsed_data.get(
-                        "lastNameFirstName",
-                        ""
-                    ),
-
-                "bday":
-                    parsed_data.get(
-                        "bday",
-                        ""
-                    ),
-
-                "positionRole":
-                    parsed_data.get(
-                        "positionRole",
-                        "Staff"
-                    ),
-
-                "clearancePermission":
-                    parsed_data.get(
-                        "clearancePermission",
-                        "Viewer"
-                    ),
-
-                "facility_id":
-                    facility_id
-            })
-
-
-        # =====================================================
-        # 8. SUCCESS
-        # =====================================================
-
-        print(
-            "✅ SUPERADMIN USER REGISTRY LOADED:",
-            {
-                "facility_id": facility_id,
-                "user_count": len(users_list)
-            }
+        # A single-field equality filter limits reads to this facility and
+        # avoids streaming every staff account in the central directory.
+        query = staff_collection.where(
+            "facility_id", "==", facility_id
         )
 
+        for snapshot in query.stream():
+            total_docs += 1
+            data = snapshot.to_dict() or {}
+            if not isinstance(data, dict):
+                data = {}
+
+            uid = str(data.get("uid", "")).strip()
+            email = str(data.get("email", snapshot.id)).strip().lower()
+
+            if not uid:
+                skipped_missing_uid += 1
+                continue
+            if not email:
+                skipped_missing_email += 1
+                continue
+
+            users_list.append({
+                "email": email,
+                "uid": uid,
+                "lastNameFirstName": data.get("lastNameFirstName", ""),
+                "bday": data.get("bday", ""),
+                "positionRole": data.get("positionRole", "Staff"),
+                "clearancePermission": data.get("clearancePermission", "Viewer"),
+                "facility_id": facility_id
+            })
+
+        print("✅ MOTHER DB STAFF REGISTRY SUMMARY:", {
+            "facility_id": facility_id,
+            "matched_documents": total_docs,
+            "skipped_missing_uid": skipped_missing_uid,
+            "skipped_missing_email": skipped_missing_email,
+            "returned_users": len(users_list)
+        })
 
         return jsonify({
             "success": True,
@@ -3179,37 +3027,192 @@ def list_users():
             "users": users_list
         }), 200
 
-
-    except requests.RequestException as request_error:
-
-        print(
-            "❌ USER REGISTRY NETWORK ERROR:",
-            repr(request_error)
-        )
-
+    except Exception as e:
+        import traceback
+        print("❌ MOTHER DB USER REGISTRY ERROR:", repr(e))
+        traceback.print_exc()
         return jsonify({
             "success": False,
-            "error": (
-                "Unable to connect to the facility "
-                "user registry."
-            )
-        }), 502
+            "error": "Unable to load the facility staff registry."
+        }), 500
 
+@app.route('/api/users/repair-preview', methods=['GET'])
+@require_superadmin
+def preview_missing_tenant_user_profiles():
+    """Preview central users whose tenant profile is missing.
+
+    This endpoint never creates or modifies accounts. It only reports
+    central registry entries for the active facility whose tenant Auth
+    account exists but whose tenant Firestore profile is absent.
+    """
+    try:
+        facility_id = str(get_active_facility_id() or "").strip()
+        if not facility_id or facility_id.lower() in ("master", "none selected"):
+            return jsonify({"success": False, "error": "Select a valid facility first."}), 400
+        if db_admin is None:
+            return jsonify({"success": False, "error": "Mother DB is unavailable."}), 500
+
+        facility_snapshot = db_admin.collection("facilities").document(facility_id).get()
+        if not facility_snapshot.exists:
+            return jsonify({"success": False, "error": "Selected facility does not exist."}), 404
+
+        target_app, target_db = get_facility_admin_sdk(facility_id)
+        if target_app is None or target_db is None:
+            return jsonify({"success": False, "error": "Unable to connect to the selected facility database."}), 502
+
+        central_query = db_admin.collection("authorized_clinical_staff").where(
+            "facility_id", "==", facility_id
+        )
+        missing_profiles = []
+        already_present = 0
+        auth_missing = 0
+        invalid_registry = 0
+
+        for central_snapshot in central_query.stream():
+            central_data = central_snapshot.to_dict() or {}
+            if not isinstance(central_data, dict):
+                invalid_registry += 1
+                continue
+
+            email = str(central_data.get("email") or central_snapshot.id).strip().lower()
+            uid = str(central_data.get("uid") or "").strip()
+            if not email or not uid:
+                invalid_registry += 1
+                continue
+
+            tenant_profile_ref = target_db.collection("authorized_clinical_staff").document(email)
+            if tenant_profile_ref.get().exists:
+                already_present += 1
+                continue
+
+            try:
+                tenant_auth_user = firebase_admin.auth.get_user(uid, app=target_app)
+            except firebase_admin.auth.UserNotFoundError:
+                auth_missing += 1
+                continue
+            except Exception as auth_error:
+                print("⚠️ TENANT AUTH CHECK FAILED:", {"facility_id": facility_id, "email": email, "error": repr(auth_error)})
+                invalid_registry += 1
+                continue
+
+            # The tenant Auth UID must match the central UID before a profile
+            # can be considered safe to reconstruct.
+            if str(getattr(tenant_auth_user, "uid", "")).strip() != uid:
+                invalid_registry += 1
+                continue
+
+            missing_profiles.append({
+                "email": email,
+                "uid": uid,
+                "name": central_data.get("lastNameFirstName", ""),
+                "position": central_data.get("positionRole", "Staff"),
+                "permission": central_data.get("clearancePermission", "Viewer")
+            })
+
+        return jsonify({
+            "success": True,
+            "facility_id": facility_id,
+            "missing_profiles": missing_profiles,
+            "summary": {
+                "missing_profiles": len(missing_profiles),
+                "already_present": already_present,
+                "tenant_auth_missing": auth_missing,
+                "invalid_or_unverified_registry_records": invalid_registry
+            }
+        }), 200
 
     except Exception as e:
+        import traceback
+        print("❌ TENANT PROFILE REPAIR PREVIEW ERROR:", repr(e))
+        traceback.print_exc()
+        return jsonify({"success": False, "error": "Unable to check tenant user profiles."}), 500
 
-        print(
-            "❌ LIST USERS INTERNAL ERROR:",
-            repr(e)
-        )
 
+@app.route('/api/users/repair-missing-profile', methods=['POST'])
+@require_superadmin
+def repair_missing_tenant_user_profile():
+    """Recreate one missing tenant profile after explicit user confirmation.
+
+    Does not create Firebase Auth users and never overwrites an existing
+    tenant profile. The central registry and tenant Auth account are checked
+    again at write time to prevent stale-preview or cross-facility repairs.
+    """
+    try:
+        payload = request.get_json(force=True, silent=True) or {}
+        email = str(payload.get("email") or "").strip().lower()
+        facility_id = str(get_active_facility_id() or "").strip()
+
+        if not email or "@" not in email or " " in email:
+            return jsonify({"success": False, "error": "A valid email address is required."}), 400
+        if not facility_id or facility_id.lower() in ("master", "none selected"):
+            return jsonify({"success": False, "error": "Select a valid facility first."}), 400
+        if db_admin is None:
+            return jsonify({"success": False, "error": "Mother DB is unavailable."}), 500
+
+        facility_snapshot = db_admin.collection("facilities").document(facility_id).get()
+        if not facility_snapshot.exists:
+            return jsonify({"success": False, "error": "Selected facility does not exist."}), 404
+
+        central_ref = db_admin.collection("authorized_clinical_staff").document(email)
+        central_snapshot = central_ref.get()
+        if not central_snapshot.exists:
+            return jsonify({"success": False, "error": "No central registry record exists for this email."}), 404
+
+        central_data = central_snapshot.to_dict() or {}
+        central_facility_id = str(central_data.get("facility_id") or "").strip()
+        if central_facility_id != facility_id:
+            return jsonify({"success": False, "error": "This account is not assigned to the currently selected facility."}), 403
+
+        uid = str(central_data.get("uid") or "").strip()
+        if not uid:
+            return jsonify({"success": False, "error": "Central registry record has no UID. Manual review is required."}), 409
+
+        target_app, target_db = get_facility_admin_sdk(facility_id)
+        if target_app is None or target_db is None:
+            return jsonify({"success": False, "error": "Unable to connect to the selected facility database."}), 502
+
+        profile_ref = target_db.collection("authorized_clinical_staff").document(email)
+        if profile_ref.get().exists:
+            return jsonify({"success": False, "error": "The tenant profile already exists. No changes were made."}), 409
+
+        try:
+            tenant_auth_user = firebase_admin.auth.get_user(uid, app=target_app)
+        except firebase_admin.auth.UserNotFoundError:
+            return jsonify({"success": False, "error": "The Firebase Auth account is missing from this tenant. No profile was created."}), 409
+
+        if str(getattr(tenant_auth_user, "uid", "")).strip() != uid:
+            return jsonify({"success": False, "error": "Tenant Auth UID verification failed. No profile was created."}), 409
+
+        profile = {
+            "uid": uid,
+            "email": email,
+            "lastNameFirstName": central_data.get("lastNameFirstName", getattr(tenant_auth_user, "display_name", "") or ""),
+            "bday": central_data.get("bday", ""),
+            "positionRole": central_data.get("positionRole", "Staff"),
+            "clearancePermission": central_data.get("clearancePermission", "Viewer"),
+            "facility_id": facility_id,
+            "accountInitialized": bool(central_data.get("accountInitialized", True)),
+            "assignedSignature": f"USER-{uid[:6].upper()}"
+        }
+
+        # Re-check immediately before writing; create() fails if the document
+        # already exists, so this operation cannot overwrite a tenant profile.
+        profile_ref.create(profile)
+
+        print("✅ TENANT PROFILE REPAIRED:", {"facility_id": facility_id, "email": email, "uid": uid})
         return jsonify({
-            "success": False,
-            "error": (
-                "Unable to load the facility "
-                "staff registry."
-            )
-        }), 500
+            "success": True,
+            "message": "Missing tenant staff profile was successfully restored.",
+            "email": email,
+            "facility_id": facility_id
+        }), 200
+
+    except Exception as e:
+        import traceback
+        print("❌ TENANT PROFILE REPAIR ERROR:", repr(e))
+        traceback.print_exc()
+        return jsonify({"success": False, "error": "Unable to restore the tenant staff profile."}), 500
+
 
 @app.route('/api/provision-user', methods=['POST'])
 @require_superadmin
