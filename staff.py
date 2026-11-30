@@ -53,7 +53,7 @@ def request_entity_too_large(error):
 
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true",
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true" if os.getenv("RENDER") else "false").lower() == "true",
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_REFRESH_EACH_REQUEST=True,
     # Bulk ART/PrEP imports contain nested JSON and clinical history logs.
@@ -62,6 +62,27 @@ app.config.update(
 )
 
 PENDING_LOGIN_TTL = 300
+
+@app.after_request
+def apply_global_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    if os.getenv("RENDER"):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
+
+
+@app.after_request
+def apply_sensitive_api_cache_headers(response):
+    if request.path.startswith(("/api/art/", "/api/prep/", "/api/profile/", "/api/users", "/api/provision-user", "/api/update-user", "/api/delete-user", "/api/qr/")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
 
 # =========================================================
 # MOTHER FIREBASE
@@ -281,12 +302,15 @@ def generic_login_failure(status=200):
 # =========================================================
 
 STAFF_SESSION_MAX_AGE = 8 * 60 * 60
+STAFF_SESSION_IDLE_TIMEOUT = 30 * 60  # 30 minutes of inactivity
 
 def require_staff_session():
     staff_uid = str(session.get("staff_uid", "")).strip()
     staff_email = str(session.get("staff_email", "")).strip().lower()
     facility_id = str(session.get("facility_id", "")).strip()
     authenticated_at = int(session.get("authenticated_at", 0) or 0)
+    last_activity_at = int(session.get("last_activity_at", 0) or 0)
+    now = int(time.time())
 
     if (
         not staff_uid
@@ -297,7 +321,18 @@ def require_staff_session():
         session.clear()
         return False
 
-    if time.time() - authenticated_at > STAFF_SESSION_MAX_AGE:
+    # Absolute lifetime and inactivity lifetime are separate controls.
+    if now - authenticated_at > STAFF_SESSION_MAX_AGE:
+        session.clear()
+        return False
+
+    # Missing activity timestamps intentionally invalidate older sessions so
+    # every authenticated session starts with the new inactivity control.
+    if (
+        not last_activity_at
+        or last_activity_at > now + 60
+        or now - last_activity_at > STAFF_SESSION_IDLE_TIMEOUT
+    ):
         session.clear()
         return False
 
@@ -335,6 +370,7 @@ def require_staff_session():
             stored_uid != staff_uid
             or stored_facility != facility_id
             or staff_data.get("accountInitialized") is not True
+            or staff_data.get("active", True) is False
         ):
             session.clear()
             return False
@@ -356,6 +392,10 @@ def require_staff_session():
             session.clear()
             return False
 
+        # Refresh inactivity timestamp only after the staff and facility are
+        # successfully revalidated against the Mother DB.
+        session["last_activity_at"] = now
+        session.modified = True
         return True
 
     except Exception:
@@ -491,6 +531,7 @@ def resolve_user():
             or facility_id.lower() == "master"
             or facility_id.upper() == "NONE SELECTED"
             or staff_data.get("accountInitialized") is not True
+            or staff_data.get("active", True) is False
         ):
             clear_pending_login()
             return generic_login_failure()
@@ -615,6 +656,7 @@ def establish_staff_session():
             stored_uid != uid
             or stored_facility != facility_id
             or staff_data.get("accountInitialized") is not True
+            or staff_data.get("active", True) is False
         ):
             clear_pending_login()
             return jsonify({"success": False, "error": "Security verification failed."}), 403
@@ -641,6 +683,7 @@ def establish_staff_session():
         session["staff_position"] = position
         session["staff_name"] = name
         session["authenticated_at"] = int(time.time())
+        session["last_activity_at"] = int(time.time())
         session.modified = True
 
         return jsonify({
@@ -696,6 +739,7 @@ def staff_me():
 # AUTHENTICATED TENANT FIREBASE CONFIG
 # =========================================================
 
+
 @app.route("/api/firebase-config", methods=["GET"])
 def firebase_config():
     if not require_staff_session():
@@ -720,33 +764,27 @@ def firebase_config():
         }), 503
 
     try:
-        facility_snapshot = (
-            mother_db
-            .collection("facilities")
+        snapshot = (
+            mother_db.collection("facilities")
             .document(facility_id)
             .get()
         )
 
-        if not facility_snapshot.exists:
-            session.clear()
+        if not snapshot.exists:
             return jsonify({
                 "success": False,
                 "error": "Facility not found."
-            }), 403
+            }), 404
 
-        facility_data = facility_snapshot.to_dict() or {}
+        facility = snapshot.to_dict() or {}
 
-        if facility_data.get("active") is False:
-            session.clear()
+        if facility.get("active") is False:
             return jsonify({
                 "success": False,
-                "error": "Facility authentication is unavailable."
+                "error": "Facility is inactive."
             }), 403
 
-        firebase_config = facility_data.get(
-            "firebase_config",
-            {}
-        )
+        firebase_config = facility.get("firebase_config", {})
 
         if not isinstance(firebase_config, dict):
             return jsonify({
@@ -755,53 +793,189 @@ def firebase_config():
             }), 500
 
         required_keys = [
-            "apiKey",
-            "authDomain",
-            "projectId",
-            "storageBucket",
-            "messagingSenderId",
-            "appId"
+            "apiKey", "authDomain", "projectId",
+            "storageBucket", "messagingSenderId", "appId"
         ]
 
-        if not all(
-            str(firebase_config.get(key, "")).strip()
-            for key in required_keys
-        ):
+        if not all(str(firebase_config.get(k, "")).strip()
+                   for k in required_keys):
             return jsonify({
                 "success": False,
                 "error": "Incomplete Firebase configuration."
             }), 500
 
-        return jsonify({
+        facility_name = str(
+            facility.get("facility_name")
+            or facility.get("name")
+            or facility_id
+        ).strip()
+
+        clearance = str(
+            session.get("staff_clearance", "Viewer")
+        ).strip()
+
+        response = jsonify({
             "success": True,
             "facility_id": facility_id,
-            "facility_name": str(
-                facility_data.get("facility_name")
-                or facility_data.get("name")
-                or facility_data.get("displayName")
-                or facility_data.get("display_name")
-                or facility_id
+            "facility_name": facility_name,
+            "name": facility_name,
+            "email": str(facility.get("email", "")).strip(),
+            "contact_number": str(
+                facility.get("contact_number", "")
             ).strip(),
-            "name": str(
-                facility_data.get("facility_name")
-                or facility_data.get("name")
-                or facility_data.get("displayName")
-                or facility_data.get("display_name")
-                or facility_id
-            ).strip(),
+            "address": str(facility.get("address", "")).strip(),
+            "clearance": clearance,
+            "can_manage_facility": clearance in {
+                "Admin", "SuperAdmin"
+            },
             "firebase": firebase_config
-        }), 200
+        })
 
-    except Exception as error:
-        print(
-            "Authenticated Firebase config lookup failed:",
-            repr(error)
+        response.headers["Cache-Control"] = "no-store, private"
+        return response, 200
+
+    except Exception:
+        app.logger.exception(
+            "Authenticated facility configuration lookup failed."
         )
         return jsonify({
             "success": False,
-            "error": "Unable to load facility configuration."
-        }), 500 
+            "error": "Unable to load facility information."
+        }), 503
 
+
+@app.route("/api/facility/profile", methods=["POST"])
+def update_facility_profile():
+
+    context, error = get_facility_user_admin_context()
+    if error:
+        return error
+
+    if not verify_art_csrf_token():
+        return jsonify({
+            "success": False,
+            "error": "CSRF validation failed."
+        }), 403
+
+    payload = request.get_json(silent=True)
+
+    if not isinstance(payload, dict):
+        return jsonify({
+            "success": False,
+            "error": "Invalid request."
+        }), 400
+
+    allowed = {
+        "facility_name",
+        "email",
+        "contact_number",
+        "address"
+    }
+
+    if set(payload.keys()) != allowed:
+        return jsonify({
+            "success": False,
+            "error": "Invalid facility fields."
+        }), 400
+
+    values = {
+        key: str(payload.get(key) or "").strip()
+        for key in allowed
+    }
+
+    if not values["facility_name"] or len(values["facility_name"]) > 160:
+        return jsonify({
+            "success": False,
+            "error": "Invalid facility name."
+        }), 400
+
+    if len(values["email"]) > 254 or (
+        values["email"] and not valid_email(values["email"])
+    ):
+        return jsonify({
+            "success": False,
+            "error": "Invalid facility email."
+        }), 400
+
+    if len(values["contact_number"]) > 30 or (
+        values["contact_number"]
+        and not re.fullmatch(
+            r"[0-9+() .-]{7,30}",
+            values["contact_number"]
+        )
+    ):
+        return jsonify({
+            "success": False,
+            "error": "Invalid contact number."
+        }), 400
+
+    if len(values["address"]) > 500:
+        return jsonify({
+            "success": False,
+            "error": "Address is too long."
+        }), 400
+
+    try:
+        facility_ref = (
+            mother_db.collection("facilities")
+            .document(context["facility_id"])
+        )
+
+        snapshot = facility_ref.get()
+
+        if not snapshot.exists:
+            return jsonify({
+                "success": False,
+                "error": "Facility not found."
+            }), 404
+
+        existing = snapshot.to_dict() or {}
+
+        if existing.get("active") is False:
+            return jsonify({
+                "success": False,
+                "error": "Inactive facility cannot be edited."
+            }), 403
+
+        audit_ref = (
+            mother_db.collection("facility_audit_logs")
+            .document()
+        )
+
+        batch = mother_db.batch()
+
+        batch.update(facility_ref, {
+            "facility_name": values["facility_name"],
+            "email": values["email"],
+            "contact_number": values["contact_number"],
+            "address": values["address"],
+            "updated_at": firestore.SERVER_TIMESTAMP,
+            "updated_by_uid": context["uid"]
+        })
+
+        batch.set(audit_ref, {
+            "facility_id": context["facility_id"],
+            "action": "FACILITY_PROFILE_UPDATE",
+            "actor_uid": context["uid"],
+            "actor_email": context["email"],
+            "actor_clearance": context["clearance"],
+            "timestamp": firestore.SERVER_TIMESTAMP,
+            "changed_fields": sorted(values.keys())
+        })
+
+        batch.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Facility information updated successfully."
+        }), 200
+
+    except Exception:
+        app.logger.exception("Facility profile update failed.")
+        return jsonify({
+            "success": False,
+            "error": "Unable to update facility information."
+        }), 503
 
 
 # =========================================================
@@ -809,6 +983,37 @@ def firebase_config():
 # =========================================================
 
 FACILITY_USER_CLEARANCES = {"Viewer", "Editor", "Admin"}
+
+
+@app.route("/api/profile/update", methods=["POST"])
+def update_staff_profile():
+    """Update only self-service profile fields; authorization fields remain server-managed."""
+    context, error = get_art_staff_context()
+    if error:
+        return error
+    if not verify_art_csrf_token():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "Invalid profile request."}), 400
+    name = str(payload.get("name", "")).strip()
+    bday = str(payload.get("bday", "")).strip()
+    if len(name) < 2 or len(name) > 120:
+        return jsonify({"success": False, "error": "Enter a valid staff name (2–120 characters)."}), 400
+    if bday and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", bday):
+        return jsonify({"success": False, "error": "Invalid birthdate format."}), 400
+    try:
+        staff_ref = mother_db.collection("authorized_clinical_staff").document(context["email"])
+        staff_ref.set({"lastNameFirstName": name, "bday": bday}, merge=True)
+        tenant_app = get_facility_admin_sdk(context["facility_id"])
+        tenant_db = firestore.client(app=tenant_app)
+        tenant_db.collection("authorized_clinical_staff").document(context["email"]).set({
+            "lastNameFirstName": name, "bday": bday
+        }, merge=True)
+        return jsonify({"success": True, "name": name, "bday": bday}), 200
+    except Exception:
+        app.logger.exception("Staff self-service profile update failed")
+        return jsonify({"success": False, "error": "Unable to update profile."}), 503
 
 
 def get_facility_user_admin_context():
@@ -833,7 +1038,7 @@ def get_facility_user_admin_context():
         staff = staff_snap.to_dict() or {}
         if (str(staff.get("uid", "")).strip() != staff_uid
                 or str(staff.get("facility_id", "")).strip() != facility_id
-                or staff.get("accountInitialized") is not True):
+                or staff.get("accountInitialized") is not True or staff.get("active", True) is False):
             session.clear()
             return None, (jsonify({"success": False, "error": "Staff authorization could not be verified."}), 403)
         clearance = str(staff.get("clearancePermission", "Viewer")).strip()
@@ -845,6 +1050,7 @@ def get_facility_user_admin_context():
             "uid": staff_uid,
             "email": staff_email,
             "name": str(staff.get("lastNameFirstName", staff.get("name", staff_email))).strip() or staff_email,
+            "clearance": clearance,
             "tenant_app": tenant_app,
             "tenant_db": firestore.client(app=tenant_app),
         }, None
@@ -864,6 +1070,7 @@ def facility_user_profile(uid, email, name, bday, position, permission, facility
         "clearancePermission": permission,
         "facility_id": facility_id,
         "accountInitialized": True,
+        "active": True,
         "assignedSignature": assigned_signature or f"USER-{uid[:6].upper()}",
     }
 
@@ -900,11 +1107,21 @@ def facility_list_users():
         return jsonify({"success": False, "error": "Unable to load facility staff accounts."}), 503
 
 
+@app.route("/api/staff-admin/csrf-token", methods=["GET"])
+def staff_admin_csrf_token():
+    context, error = get_facility_user_admin_context()
+    if error:
+        return error
+    return jsonify({"success": True, "csrf_token": get_or_create_art_csrf_token()}), 200
+
+
 @app.route("/api/provision-user", methods=["POST"])
 def facility_provision_user():
     context, error = get_facility_user_admin_context()
     if error:
         return error
+    if not verify_art_csrf_token():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"success": False, "error": "Invalid user request."}), 400
@@ -949,6 +1166,7 @@ def facility_provision_user():
                 "clearancePermission": permission,
                 "facility_id": context["facility_id"],
                 "accountInitialized": True,
+                "active": True,
             })
         except Exception:
             tenant_profile_ref.delete()
@@ -976,6 +1194,8 @@ def facility_update_user():
     context, error = get_facility_user_admin_context()
     if error:
         return error
+    if not verify_art_csrf_token():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"success": False, "error": "Invalid user request."}), 400
@@ -1019,10 +1239,14 @@ def facility_update_user():
             return jsonify({"success": False, "error": "SuperAdmin accounts cannot be modified through facility user management."}), 403
 
         auth.update_user(uid, email=email, display_name=name, **({"password": password} if password else {}), app=tenant_app)
+        # Preserve the existing activation state. Editing a deactivated account
+        # must never reactivate it as a side effect.
+        preserved_active = old_profile.get("active", True) is not False
         profile = facility_user_profile(
             uid, email, name, bday or str(old_profile.get("bday", "")), position, permission,
             context["facility_id"], str(old_profile.get("assignedSignature") or f"USER-{uid[:6].upper()}")
         )
+        profile["active"] = preserved_active
         tenant_db.collection("authorized_clinical_staff").document(email).set(profile)
         mother_db.collection("authorized_clinical_staff").document(email).set({
             "uid": uid,
@@ -1032,7 +1256,13 @@ def facility_update_user():
             "clearancePermission": permission,
             "facility_id": context["facility_id"],
             "accountInitialized": True,
+            "active": preserved_active,
         })
+
+        # Invalidate Firebase refresh tokens after credential changes. This
+        # revokes refresh-token use; it does not replace server-side session
+        # revocation, which remains a separate control to implement.
+        auth.revoke_refresh_tokens(uid, app=tenant_app)
         if old_email and old_email != email:
             old_profile_ref.delete()
             mother_db.collection("authorized_clinical_staff").document(old_email).delete()
@@ -1047,6 +1277,8 @@ def facility_delete_user():
     context, error = get_facility_user_admin_context()
     if error:
         return error
+    if not verify_art_csrf_token():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"success": False, "error": "Invalid delete request."}), 400
@@ -1102,6 +1334,7 @@ ART_MAX_STRING_LENGTH = 4000
 ART_MAX_LOG_ITEMS = 250
 ART_ALLOWED_ROLES = {"Viewer", "Editor", "Admin", "SuperAdmin"}
 ART_WRITE_ROLES = {"Editor", "Admin", "SuperAdmin"}
+ART_ARCHIVE_ROLES = {"Admin", "SuperAdmin"}
 
 ART_DEMOGRAPHIC_FIELDS = {
     "lastName", "firstName", "middleName", "suffix", "sex", "kp",
@@ -1177,7 +1410,8 @@ def get_art_staff_context(required_roles=None):
         stored_uid = str(staff.get("uid", "")).strip()
         stored_facility = str(staff.get("facility_id", "")).strip()
 
-        if stored_uid != staff_uid or stored_facility != facility_id or staff.get("accountInitialized") is not True:
+        if (stored_uid != staff_uid or stored_facility != facility_id
+                or staff.get("accountInitialized") is not True or staff.get("active", True) is False):
             session.clear()
             return None, (jsonify({"success": False, "error": "Staff authorization could not be verified."}), 403)
 
@@ -1339,9 +1573,15 @@ def art_client(uic):
             "demographics": demo_snap.to_dict() if demo_snap.exists else {},
             "registry": reg_snap.to_dict() if reg_snap.exists else {},
         }), 200
-    except Exception:
-        return jsonify({"success": False, "error": "Unable to load ART client record."}), 503
-
+    except Exception as exc:
+        app.logger.exception(
+        "ART CLIENT LOOKUP FAILED | error_type=%s",
+        type(exc).__name__
+    )
+    return jsonify({
+        "success": False,
+        "error": "Unable to load ART client record."
+    }), 503
 
 @app.route("/api/art/client", methods=["POST"])
 def art_save_client():
@@ -1403,6 +1643,76 @@ def art_save_client():
         existing_reg_ref = db.collection("clients_registry").document(uic)
         existing_demo = existing_demo_ref.get()
         existing_reg = existing_reg_ref.get()
+        existing_demo_data = existing_demo.to_dict() if existing_demo.exists else {}
+
+        # Server-owned clinical history: append only when a value changes.
+        # The authenticated staff identity is always taken from the verified session.
+        event_time = datetime.now(timezone.utc).isoformat()
+        actor = {
+            "by": context["name"],
+            "staffUid": context["uid"],
+            "staffEmail": context["email"],
+            "timestamp": event_time,
+        }
+
+        def append_history_if_changed(field, history_field, value_keys, date_key=None):
+            old_values = {key: str(existing_demo_data.get(key) or "").strip() for key in value_keys}
+            new_values = {key: str(demographics.get(key) or "").strip() for key in value_keys}
+            old_date = str(existing_demo_data.get(date_key) or "").strip() if date_key else ""
+            new_date = str(demographics.get(date_key) or "").strip() if date_key else ""
+            if not any(new_values.values()):
+                return
+            if old_values == new_values and old_date == new_date:
+                return
+            history = existing_demo_data.get(history_field, [])
+            if not isinstance(history, list):
+                history = []
+            history = list(history)
+            # Bootstrap a legacy snapshot once, even when the current value is unchanged.
+            # Never invent a clinical test date when the source date is unavailable.
+            if not history and any(old_values.values()):
+                legacy = {"date": old_date or str(existing_demo_data.get("lastUpdatedAt") or "")[:10], "legacy": True}
+                legacy.update(old_values)
+                history.append(legacy)
+            # If the current value is unchanged, persist only the one-time legacy snapshot.
+            if old_values == new_values and old_date == new_date:
+                if history:
+                    demographics[history_field] = history[-PREP_MAX_LOG_ITEMS:]
+                return
+            entry_date = new_date or datetime.now(timezone.utc).date().isoformat()
+            entry = {"date": entry_date}
+            entry.update(new_values)
+            entry.update(actor)
+            history.append(entry)
+            demographics[history_field] = history[-PREP_MAX_LOG_ITEMS:]
+
+        append_history_if_changed("t0Date", "t0Logs", ("t0Result",), "t0Date")
+        append_history_if_changed("serumCreatinine", "creatinineLogs", ("serumCreatinine", "creatinineClearance"), None)
+
+        # Refill attribution is server-authoritative. Existing entries remain unchanged;
+        # newly added entries are stamped with the authenticated staff identity.
+        incoming_refills = demographics.get("refillLogs", [])
+        old_refills = existing_demo_data.get("refillLogs", [])
+        if not isinstance(old_refills, list):
+            old_refills = []
+        if isinstance(incoming_refills, list):
+            old_keys = {(str(x.get("date", "")), str(x.get("pills", ""))) for x in old_refills if isinstance(x, dict)}
+            secured_refills = []
+            new_refill_added = False
+            for item in incoming_refills[-PREP_MAX_LOG_ITEMS:]:
+                if not isinstance(item, dict):
+                    continue
+                clean_item = dict(item)
+                key = (str(clean_item.get("date", "")), str(clean_item.get("pills", "")))
+                if key not in old_keys:
+                    clean_item.update(actor)
+                    clean_item["by"] = context["name"]
+                    new_refill_added = True
+                secured_refills.append(clean_item)
+            demographics["refillLogs"] = secured_refills
+            if new_refill_added:
+                demographics["dispensedBy"] = context["name"]
+
         if is_new_record and (existing_demo.exists or existing_reg.exists):
             return jsonify({
                 "success": False,
@@ -1456,7 +1766,7 @@ def art_delete_client(uic):
         3. Mark both source documents as isArchived=True.
         4. Keep the original documents intact for restore/audit.
     """
-    context, error = get_art_staff_context(ART_WRITE_ROLES)
+    context, error = get_art_staff_context(ART_ARCHIVE_ROLES)
     if error:
         return error
 
@@ -1641,6 +1951,7 @@ PREP_MAX_STRING_LENGTH = 4000
 PREP_MAX_LOG_ITEMS = 250
 PREP_ALLOWED_ROLES = {"Viewer", "Editor", "Admin", "SuperAdmin"}
 PREP_WRITE_ROLES = {"Editor", "Admin", "SuperAdmin"}
+PREP_ARCHIVE_ROLES = {"Admin", "SuperAdmin"}
 
 PREP_DEMOGRAPHIC_FIELDS = {
     "lastName", "firstName", "middleName", "suffix", "sex", "kp",
@@ -1649,7 +1960,7 @@ PREP_DEMOGRAPHIC_FIELDS = {
     "prepRegimenOther", "t0Date", "t0Result", "serumCreatinine",
     "creatinineClearance", "weight", "stiLogs", "gahtToggle",
     "gahtSpecify", "dispenseDate", "pillsDispensed", "dispensedBy",
-    "refillLogs", "generated_serial_code", "ohasisUrl"
+    "refillLogs", "t0Logs", "creatinineLogs", "generated_serial_code", "ohasisUrl"
 }
 
 PREP_REGISTRY_FIELDS = {
@@ -1720,6 +2031,7 @@ def get_prep_staff_context(required_roles=None):
             stored_uid != staff_uid
             or stored_facility != facility_id
             or staff.get("accountInitialized") is not True
+            or staff.get("active", True) is False
         ):
             session.clear()
             return None, (jsonify({"success": False, "error": "Staff authorization could not be verified."}), 403)
@@ -1956,6 +2268,76 @@ def prep_save_client():
         existing_reg_ref = db.collection("prep_registry").document(normalized)
         existing_demo = existing_demo_ref.get()
         existing_reg = existing_reg_ref.get()
+        existing_demo_data = existing_demo.to_dict() if existing_demo.exists else {}
+
+        # Server-owned clinical history: append only when a value changes.
+        # The authenticated staff identity is always taken from the verified session.
+        event_time = datetime.now(timezone.utc).isoformat()
+        actor = {
+            "by": context["name"],
+            "staffUid": context["uid"],
+            "staffEmail": context["email"],
+            "timestamp": event_time,
+        }
+
+        def append_history_if_changed(field, history_field, value_keys, date_key=None):
+            old_values = {key: str(existing_demo_data.get(key) or "").strip() for key in value_keys}
+            new_values = {key: str(demographics.get(key) or "").strip() for key in value_keys}
+            old_date = str(existing_demo_data.get(date_key) or "").strip() if date_key else ""
+            new_date = str(demographics.get(date_key) or "").strip() if date_key else ""
+            if not any(new_values.values()):
+                return
+            if old_values == new_values and old_date == new_date:
+                return
+            history = existing_demo_data.get(history_field, [])
+            if not isinstance(history, list):
+                history = []
+            history = list(history)
+            # Bootstrap a legacy snapshot once, even when the current value is unchanged.
+            # Never invent a clinical test date when the source date is unavailable.
+            if not history and any(old_values.values()):
+                legacy = {"date": old_date or str(existing_demo_data.get("lastUpdatedAt") or "")[:10], "legacy": True}
+                legacy.update(old_values)
+                history.append(legacy)
+            # If the current value is unchanged, persist only the one-time legacy snapshot.
+            if old_values == new_values and old_date == new_date:
+                if history:
+                    demographics[history_field] = history[-PREP_MAX_LOG_ITEMS:]
+                return
+            entry_date = new_date or datetime.now(timezone.utc).date().isoformat()
+            entry = {"date": entry_date}
+            entry.update(new_values)
+            entry.update(actor)
+            history.append(entry)
+            demographics[history_field] = history[-PREP_MAX_LOG_ITEMS:]
+
+        append_history_if_changed("t0Date", "t0Logs", ("t0Result",), "t0Date")
+        append_history_if_changed("serumCreatinine", "creatinineLogs", ("serumCreatinine", "creatinineClearance"), None)
+
+        # Refill attribution is server-authoritative. Existing entries remain unchanged;
+        # newly added entries are stamped with the authenticated staff identity.
+        incoming_refills = demographics.get("refillLogs", [])
+        old_refills = existing_demo_data.get("refillLogs", [])
+        if not isinstance(old_refills, list):
+            old_refills = []
+        if isinstance(incoming_refills, list):
+            old_keys = {(str(x.get("date", "")), str(x.get("pills", ""))) for x in old_refills if isinstance(x, dict)}
+            secured_refills = []
+            new_refill_added = False
+            for item in incoming_refills[-PREP_MAX_LOG_ITEMS:]:
+                if not isinstance(item, dict):
+                    continue
+                clean_item = dict(item)
+                key = (str(clean_item.get("date", "")), str(clean_item.get("pills", "")))
+                if key not in old_keys:
+                    clean_item.update(actor)
+                    clean_item["by"] = context["name"]
+                    new_refill_added = True
+                secured_refills.append(clean_item)
+            demographics["refillLogs"] = secured_refills
+            if new_refill_added:
+                demographics["dispensedBy"] = context["name"]
+
         if is_new_record and (existing_demo.exists or existing_reg.exists):
             return jsonify({
                 "success": False,
@@ -2042,7 +2424,7 @@ def prep_delete_client(uic):
     # 1. AUTHENTICATION + ROLE AUTHORIZATION
     # =========================================================
 
-    context, error = get_prep_staff_context(PREP_WRITE_ROLES)
+    context, error = get_prep_staff_context(PREP_ARCHIVE_ROLES)
 
     if error:
         return error
@@ -2788,53 +3170,64 @@ def _sheets_backup_latest_log(logs, value_keys, date_keys=()):
 
 
 def _sheets_backup_post(context, payload):
-    """Send a server-built record to the authenticated facility's GAS endpoint."""
-    facility_id = context["facility_id"]
+    """Send a signed, facility-bound backup request to the facility GAS endpoint.
+
+    Configure GAS_BACKUP_SECRET_<FACILITY_ID> in the server environment and
+    BACKUP_SHARED_SECRET in that facility's Apps Script Properties.
+    """
+    from urllib.parse import urlparse, urljoin
+
+    facility_id = str(context["facility_id"]).strip()
     snap = mother_db.collection("facilities").document(facility_id).get()
     if not snap.exists:
         return None, (jsonify({"success": False, "error": "Facility configuration not found."}), 503)
     facility = snap.to_dict() or {}
     webhook = str(facility.get("gas_webhook_url", "")).strip()
-    if not webhook.startswith("https://script.google.com/") and not webhook.startswith("https://script.googleusercontent.com/"):
+    parsed = urlparse(webhook)
+    if parsed.scheme != "https" or parsed.hostname not in {"script.google.com", "script.googleusercontent.com"}:
         return None, (jsonify({"success": False, "error": "A valid facility Google Apps Script web-app URL is not configured."}), 400)
+
+    secret_key = "GAS_BACKUP_SECRET_" + re.sub(r"[^A-Z0-9]", "_", facility_id.upper())
+    secret = os.getenv(secret_key, "").strip()
+    if len(secret) < 32:
+        app.logger.error("Missing or weak Google Sheets backup secret for facility %s", facility_id)
+        return None, (jsonify({"success": False, "error": "Secure Google Sheets backup is not configured for this facility."}), 503)
+
+    payload = dict(payload)
     payload["facility_id"] = facility_id
     payload["synchronized_at"] = datetime.now(timezone.utc).isoformat()
+    timestamp = str(int(time.time()))
+    nonce = secrets.token_urlsafe(24)
+    raw_body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    signed_message = timestamp + "\n" + nonce + "\n" + raw_body
+    signature = hmac.new(secret.encode("utf-8"), signed_message.encode("utf-8"), hashlib.sha256).hexdigest()
+    from urllib.parse import urlencode
+    separator = "&" if "?" in webhook else "?"
+    signed_url = webhook + separator + urlencode({"ts": timestamp, "nonce": nonce, "sig": signature})
+
     try:
-        response = requests.post(
-    webhook,
-    json=payload,
-    timeout=SHEETS_BACKUP_TIMEOUT_SECONDS,
-    allow_redirects=True
-)
+        response = requests.post(signed_url, data=raw_body.encode("utf-8"), headers={"Content-Type": "application/json"}, timeout=SHEETS_BACKUP_TIMEOUT_SECONDS, allow_redirects=False)
+        # Apps Script commonly redirects its response to script.googleusercontent.com.
+        # Follow only an HTTPS Google-owned redirect and never forward the POST body.
+        if response.is_redirect or response.is_permanent_redirect:
+            target = urljoin(webhook, response.headers.get("Location", ""))
+            target_host = urlparse(target).hostname or ""
+            if urlparse(target).scheme != "https" or target_host not in {"script.google.com", "script.googleusercontent.com"}:
+                return None, (jsonify({"success": False, "error": "Backup endpoint returned an untrusted redirect."}), 502)
+            response = requests.get(target, timeout=SHEETS_BACKUP_TIMEOUT_SECONDS, allow_redirects=False)
 
         try:
             body = response.json() if response.content else {}
         except ValueError:
-            print(
-        "Google Sheets non-JSON response:",
-        facility_id,
-        "status=", response.status_code,
-        "content_type=", response.headers.get("Content-Type"),
-        "final_url=", response.url.split("?")[0],
-        "body_preview=", response.text[:300]
-    )
-            return None, (
-        jsonify({
-            "success": False,
-            "error": "Google Sheets returned a non-JSON response. Check the facility webhook deployment."
-        }),
-        502
-    )
+            app.logger.error("Google Sheets returned non-JSON response for facility %s (HTTP %s)", facility_id, response.status_code)
+            return None, (jsonify({"success": False, "error": "Google Sheets returned an invalid response. Check the facility webhook deployment."}), 502)
         if response.status_code != 200 or not isinstance(body, dict) or body.get("success") is not True:
-            print("Google Sheets backup rejected:", facility_id, response.status_code, str(body)[:500])
+            app.logger.error("Google Sheets backup rejected for facility %s (HTTP %s)", facility_id, response.status_code)
             return None, (jsonify({"success": False, "error": "Google Sheets rejected the backup. Check the Apps Script deployment and logs."}), 502)
         return body, None
-    except requests.RequestException as error:
-        print("Google Sheets backup transport error:", facility_id, repr(error))
+    except requests.RequestException:
+        app.logger.exception("Google Sheets backup transport error for facility %s", facility_id)
         return None, (jsonify({"success": False, "error": "Could not reach the facility Google Sheets backup endpoint."}), 502)
-    except ValueError as error:
-        print("Google Sheets backup returned invalid JSON:", facility_id, repr(error))
-        return None, (jsonify({"success": False, "error": "Google Sheets returned an invalid response."}), 502)
 
 
 @app.route("/api/art/sheets-backup", methods=["POST"])
@@ -3002,6 +3395,8 @@ def art_export():
                 "error": "Invalid export scope.",
             }
         ), 400
+    if scope == "deleted" and context.get("role") not in {"Admin", "SuperAdmin"}:
+        return jsonify({"success": False, "error": "Admin clearance is required to export archived records."}), 403
 
     start_date = str(
         payload.get("date_start", "")
@@ -3802,7 +4197,7 @@ def qr_resolve_and_store_identity(
 @app.route("/api/qr/identity/backfill", methods=["POST"])
 def qr_identity_backfill():
     """Backfill shared identities for existing clients in this facility."""
-    context, error = get_art_staff_context()
+    context, error = get_art_staff_context({"Admin", "SuperAdmin"})
     if error:
         return error
 
@@ -3913,4 +4308,4 @@ def qr_identity_lookup(cipher):
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5002"))
-    app.run(host="127.0.0.1", port=port, debug=True)
+    app.run(host="127.0.0.1", port=port, debug=os.getenv("FLASK_DEBUG", "false").lower() == "true")
