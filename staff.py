@@ -3190,18 +3190,70 @@ def _sheets_backup_post(context, payload):
                 return None, (jsonify({"success": False, "error": "Backup endpoint returned an untrusted redirect."}), 502)
             response = requests.get(target, timeout=SHEETS_BACKUP_TIMEOUT_SECONDS, allow_redirects=False)
 
+
         try:
             body = response.json() if response.content else {}
         except ValueError:
-            app.logger.error("Google Sheets returned non-JSON response for facility %s (HTTP %s)", facility_id, response.status_code)
-            return None, (jsonify({"success": False, "error": "Google Sheets returned an invalid response. Check the facility webhook deployment."}), 502)
-        if response.status_code != 200 or not isinstance(body, dict) or body.get("success") is not True:
-            app.logger.error("Google Sheets backup rejected for facility %s (HTTP %s)", facility_id, response.status_code)
-            return None, (jsonify({"success": False, "error": "Google Sheets rejected the backup. Check the Apps Script deployment and logs."}), 502)
+            app.logger.error(
+                "Google Sheets returned non-JSON response for facility %s (HTTP %s)",
+                facility_id,
+                response.status_code
+            )
+            return None, (
+                jsonify({
+                    "success": False,
+                    "error": "Google Sheets returned an invalid response. Check the facility webhook deployment."
+                }),
+                502
+            )
+
+        if (
+            response.status_code != 200
+            or not isinstance(body, dict)
+            or body.get("success") is not True
+        ):
+            receiver_error = (
+                body.get("error", "Unknown receiver rejection")
+                if isinstance(body, dict)
+                else "Invalid response"
+            )
+
+            receiver_error = re.sub(
+                r"[^A-Za-z0-9 _.-]",
+                "",
+                str(receiver_error)
+            )[:120]
+
+            app.logger.error(
+                "Google Sheets backup rejected | facility=%s | HTTP=%s | reason=%s",
+                facility_id,
+                response.status_code,
+                receiver_error
+            )
+
+            return None, (
+                jsonify({
+                    "success": False,
+                    "error": "Google Sheets rejected the backup. Check the Apps Script deployment and logs."
+                }),
+                502
+            )
+
         return body, None
+
     except requests.RequestException:
-        app.logger.exception("Google Sheets backup transport error for facility %s", facility_id)
-        return None, (jsonify({"success": False, "error": "Could not reach the facility Google Sheets backup endpoint."}), 502)
+        app.logger.exception(
+            "Google Sheets backup transport error for facility %s",
+            facility_id
+        )
+        return None, (
+            jsonify({
+                "success": False,
+                "error": "Could not reach the facility Google Sheets backup endpoint."
+            }),
+            502
+        )
+
 
 
 @app.route("/api/art/sheets-backup", methods=["POST"])
