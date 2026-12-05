@@ -36,6 +36,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(BASE_DIR, ".env")
 load_dotenv(dotenv_path=ENV_PATH)
 
+from data_crypto import DataEncryptionError, document_id, encrypt_record
+
 app = Flask(
     __name__,
     template_folder="templates",
@@ -4535,11 +4537,7 @@ def reset_user_password():
         # 6. LOAD TARGET FACILITY ADMIN SDK
         # =====================================================
 
-        target_app, target_db = (
-            get_facility_admin_sdk(
-                facility_id
-            )
-        )
+        _target_app, target_db = get_facility_admin_sdk(facility_id)
 
 
         if (
@@ -5386,8 +5384,6 @@ def delete_user():
             )
         }), 500
 
-from concurrent.futures import ThreadPoolExecutor
-
 @app.route('/api/batch-import-clients', methods=['POST'])
 @require_superadmin
 def batch_import_clients():
@@ -5395,8 +5391,8 @@ def batch_import_clients():
     Bulk imports mapped patient records directly to the
     ACTIVE TENANT'S isolated database.
 
-    Attempts Admin SDK write first, and falls back to
-    concurrent REST API commits.
+    Writes only through the tenant Admin SDK so encryption is
+    always applied server-side before Firestore persistence.
     """
 
     try:
@@ -5460,45 +5456,6 @@ def batch_import_clients():
 
 
         # =====================================================
-        # 4. RESOLVE FIREBASE CONFIGURATION
-        # =====================================================
-
-        f_config = (
-            facility_settings.get(
-                "firebase_config",
-                {}
-            )
-        )
-
-
-        if not isinstance(
-            f_config,
-            dict
-        ):
-
-            return jsonify({
-                "success": False,
-                "error": (
-                    "Facility Firebase configuration "
-                    "is invalid."
-                )
-            }), 503
-
-
-        target_project_id = (
-            f_config.get(
-                "projectId"
-            )
-        )
-
-        target_api_key = (
-            f_config.get(
-                "apiKey"
-            )
-        )
-
-
-        # =====================================================
         # 5. RESOLVE TENANT ADMIN SDK
         # =====================================================
 
@@ -5508,6 +5465,13 @@ def batch_import_clients():
             )
         )
 
+        # Application-layer encryption must run server-side before every
+        # clinical Firestore write. Never fall back to direct REST writes.
+        if target_db is None:
+            return jsonify({
+                "success": False,
+                "error": "Tenant Admin SDK is unavailable; encrypted import was blocked."
+            }), 503
 
         imported_count = 0
 
@@ -5868,30 +5832,25 @@ def batch_import_clients():
 
                 demo_ref = (
                     target_db
-                    .collection(
-                        "clients_demographics"
-                    )
-                    .document(uic)
+                    .collection("clients_demographics")
+                    .document(document_id(facility_id, "ART", "clients_demographics", uic))
                 )
 
                 registry_ref = (
                     target_db
-                    .collection(
-                        "clients_registry"
-                    )
-                    .document(uic)
+                    .collection("clients_registry")
+                    .document(document_id(facility_id, "ART", "clients_registry", uic))
                 )
-
 
                 batch.set(
                     demo_ref,
-                    demo_payload,
+                    encrypt_record(facility_id, "ART", "clients_demographics", uic, demo_payload),
                     merge=True
                 )
 
                 batch.set(
                     registry_ref,
-                    registry_payload,
+                    encrypt_record(facility_id, "ART", "clients_registry", uic, registry_payload),
                     merge=True
                 )
 
@@ -5900,10 +5859,10 @@ def batch_import_clients():
 
 
                 # -------------------------------------------------
-                # COMMIT EVERY 400 RECORDS
+                # COMMIT EVERY 200 RECORDS
                 # -------------------------------------------------
 
-                if imported_count % 400 == 0:
+                if imported_count % 200 == 0:
 
                     batch.commit()
 
@@ -5916,7 +5875,7 @@ def batch_import_clients():
             # COMMIT REMAINING RECORDS
             # -----------------------------------------------------
 
-            if imported_count % 400 != 0:
+            if imported_count % 200 != 0:
                 batch.commit()
 
 
@@ -5924,443 +5883,20 @@ def batch_import_clients():
                 "success": True,
                 "count": imported_count,
                 "message": (
-                    "Successfully migrated "
+                    "Successfully imported "
                     f"{imported_count} patient records "
                     f"directly to tenant [{facility_id}]."
                 )
             }), 200
 
 
-        # =====================================================
-        # OPTION B
-        # FAST PARALLEL REST API FALLBACK
-        # =====================================================
-
-        elif (
-            target_project_id
-            and target_api_key
-        ):
-
-            def push_single_record(item):
-
-                uic = str(
-                    item.get(
-                        "uic",
-                        ""
-                    )
-                ).strip().upper()
-
-
-                if not uic:
-                    return False
-
-
-                raw_demo = item.get(
-                    "demographics",
-                    {}
-                )
-
-                raw_reg = item.get(
-                    "registry",
-                    {}
-                )
-
-
-                # -------------------------------------------------
-                # DEMOGRAPHICS PAYLOAD
-                # -------------------------------------------------
-
-                demo_payload = {
-
-                    "lastName": str(
-                        raw_demo.get(
-                            "lastName",
-                            ""
-                        )
-                    ).strip(),
-
-                    "firstName": str(
-                        raw_demo.get(
-                            "firstName",
-                            ""
-                        )
-                    ).strip(),
-
-                    "middleName": str(
-                        raw_demo.get(
-                            "middleName",
-                            ""
-                        )
-                    ).strip(),
-
-                    "suffix": str(
-                        raw_demo.get(
-                            "suffix",
-                            ""
-                        )
-                    ).strip(),
-
-                    "sex": str(
-                        raw_demo.get(
-                            "sex",
-                            "Male"
-                        )
-                    ).capitalize(),
-
-                    "kp": str(
-                        raw_demo.get(
-                            "kp",
-                            "Specify"
-                        )
-                    ).strip(),
-
-                    "bday": (
-                        convert_excel_serial_to_date(
-                            raw_demo.get(
-                                "bday"
-                            )
-                        )
-                    ),
-
-                    "contactNumber": str(
-                        raw_demo.get(
-                            "contactNumber",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "emailAddress": str(
-                        raw_demo.get(
-                            "emailAddress",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "address": str(
-                        raw_demo.get(
-                            "address",
-                            ""
-                        )
-                    ).strip(),
-
-                    "philhealthNumber": str(
-                        raw_demo.get(
-                            "philhealthNumber",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "ohasisUrl": str(
-                        raw_demo.get(
-                            "ohasisUrl",
-                            ""
-                        )
-                    ).strip(),
-
-                    "inception": str(
-                        raw_demo.get(
-                            "inception",
-                            "OPD"
-                        )
-                    ).upper(),
-
-                    "incDate": (
-                        convert_excel_serial_to_date(
-                            raw_demo.get(
-                                "incDate"
-                            )
-                        )
-                    ),
-
-                    "incFrom": str(
-                        raw_demo.get(
-                            "incFrom",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "outDate": (
-                        convert_excel_serial_to_date(
-                            raw_demo.get(
-                                "outDate"
-                            )
-                        )
-                    ),
-
-                    "outTo": str(
-                        raw_demo.get(
-                            "outTo",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "t0Date": (
-                        convert_excel_serial_to_date(
-                            raw_demo.get(
-                                "t0Date"
-                            )
-                        )
-                    ),
-
-                    "t0Result": str(
-                        raw_demo.get(
-                            "t0Result",
-                            "Reactive"
-                        )
-                    ).strip(),
-
-                    "artDate": (
-                        convert_excel_serial_to_date(
-                            raw_demo.get(
-                                "artDate"
-                            )
-                            or raw_reg.get(
-                                "artEnrollmentDate"
-                            )
-                        )
-                    ),
-
-                    "artRegimen": str(
-                        raw_demo.get(
-                            "artRegimen"
-                        )
-                        or raw_reg.get(
-                            "artRegimen",
-                            "3TC/TDF/DTG"
-                        )
-                    ).strip(),
-
-                    "artBy": str(
-                        raw_demo.get(
-                            "artBy",
-                            "Authorized Clinical Staff"
-                        )
-                    ).strip(),
-
-                    "generated_serial_code": str(
-                        raw_demo.get(
-                            "generated_serial_code"
-                        )
-                        or raw_reg.get(
-                            "generated_serial_code",
-                            "---"
-                        )
-                    ).strip()
-                }
-
-
-                # -------------------------------------------------
-                # NORMALIZE OUTCOME
-                # -------------------------------------------------
-
-                raw_outcome = str(
-                    raw_demo.get(
-                        "outcome",
-                        "Active"
-                    )
-                ).upper()
-
-
-                if (
-                    "ALIVE" in raw_outcome
-                    or "ACTIVE" in raw_outcome
-                ):
-
-                    demo_payload["outcome"] = "Active"
-
-                elif (
-                    "DEAD" in raw_outcome
-                    or "DECEASED" in raw_outcome
-                ):
-
-                    demo_payload["outcome"] = "Deceased"
-
-                elif "TRANS" in raw_outcome:
-
-                    demo_payload["outcome"] = "Trans-out"
-
-                elif (
-                    "LTFU" in raw_outcome
-                    or "LOST" in raw_outcome
-                ):
-
-                    demo_payload["outcome"] = "LTFU"
-
-                else:
-
-                    demo_payload["outcome"] = "Active"
-
-
-                # -------------------------------------------------
-                # REGISTRY PAYLOAD
-                # -------------------------------------------------
-
-                registry_payload = {
-
-                    "artEnrollmentDate": (
-                        demo_payload["artDate"]
-                        or "---"
-                    ),
-
-                    "vlStatus": str(
-                        raw_reg.get(
-                            "vlStatus",
-                            "Unknown"
-                        )
-                    ).strip(),
-
-                    "vlValue": str(
-                        raw_reg.get(
-                            "vlValue",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "latestCd4Count": str(
-                        raw_reg.get(
-                            "latestCd4Count",
-                            "---"
-                        )
-                    ).strip(),
-
-                    "pillsRemaining": int(
-                        raw_reg.get(
-                            "pillsRemaining",
-                            0
-                        )
-                        or 0
-                    ),
-
-                    "retentionStatus": (
-                        demo_payload["outcome"]
-                    ),
-
-                    "nextRefillDate": (
-                        convert_excel_serial_to_date(
-                            raw_reg.get(
-                                "nextRefillDate"
-                            )
-                        )
-                    ),
-
-                    "generated_serial_code": (
-                        demo_payload[
-                            "generated_serial_code"
-                        ]
-                    )
-                }
-
-
-                # -------------------------------------------------
-                # FIRESTORE REST ENDPOINTS
-                # -------------------------------------------------
-
-                demo_url = (
-                    "https://firestore.googleapis.com/v1/"
-                    f"projects/{target_project_id}/"
-                    "databases/(default)/documents/"
-                    f"clients_demographics/{uic}"
-                    f"?key={target_api_key}"
-                )
-
-
-                reg_url = (
-                    "https://firestore.googleapis.com/v1/"
-                    f"projects/{target_project_id}/"
-                    "databases/(default)/documents/"
-                    f"clients_registry/{uic}"
-                    f"?key={target_api_key}"
-                )
-
-
-                demo_response = requests.patch(
-                    demo_url,
-                    json={
-                        "fields": _build_firestore_rest_fields(
-                            demo_payload
-                        )
-                    },
-                    timeout=10
-                )
-
-
-                reg_response = requests.patch(
-                    reg_url,
-                    json={
-                        "fields": _build_firestore_rest_fields(
-                            registry_payload
-                        )
-                    },
-                    timeout=10
-                )
-
-
-                # -------------------------------------------------
-                # VERIFY REST WRITE RESULTS
-                # -------------------------------------------------
-
-                if not (
-                    200 <= demo_response.status_code < 300
-                    and
-                    200 <= reg_response.status_code < 300
-                ):
-
-                    print(
-                        "❌ REST IMPORT WRITE FAILED:",
-                        {
-                            "facility_id":
-                                facility_id,
-
-                            "uic":
-                                uic,
-
-                            "demo_status":
-                                demo_response.status_code,
-
-                            "registry_status":
-                                reg_response.status_code
-                        }
-                    )
-
-                    return False
-
-
-                return True
-
-
-            # =====================================================
-            # PARALLEL IMPORT
-            # =====================================================
-
-            with ThreadPoolExecutor(
-                max_workers=20
-            ) as executor:
-
-                results = list(
-                    executor.map(
-                        push_single_record,
-                        records
-                    )
-                )
-
-
-                imported_count = sum(
-                    1
-                    for result in results
-                    if result
-                )
-
-
-            return jsonify({
-                "success": True,
-                "count": imported_count,
-                "message": (
-                    "Successfully migrated "
-                    f"{imported_count} patient records "
-                    f"directly to tenant [{facility_id}] "
-                    "via REST."
-                )
-            }), 200
+        # Direct Firestore REST fallback has been removed. It would bypass
+        # the application-layer encryption boundary and expose raw UICs in
+        # document paths and request logs.
+        return jsonify({
+            "success": False,
+            "error": "Encrypted tenant import requires the Firebase Admin SDK."
+        }), 503
 
 
         # =====================================================

@@ -16,6 +16,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from data_crypto import (
+    CRYPTO_VERSION, DataEncryptionError, blind_index, build_encrypted_backup_document, document_id,
+    encrypt_record, decrypt_record, encrypt_record_patch, encrypt_value, decrypt_value,
+    encrypt_archive_payload, decrypt_archive_payload,
+)
+
 from flask import (
     Flask,
     jsonify,
@@ -1461,6 +1467,27 @@ def art_get_tenant_db(facility_id):
     return firestore.client(app=tenant_app)
 
 
+def clinical_document_ref(db, facility_id, program, collection_name, uic):
+    """Return a tenant-scoped document reference with a keyed, non-reversible ID."""
+    return db.collection(collection_name).document(
+        document_id(facility_id, program, collection_name, uic)
+    )
+
+
+def clinical_encode(facility_id, program, collection_name, uic, record):
+    return encrypt_record(facility_id, program, collection_name, uic, record)
+
+
+def clinical_encrypt_patch(facility_id, program, collection_name, patch):
+    return encrypt_record_patch(facility_id, program, collection_name, patch)
+
+
+def clinical_decode(facility_id, snapshot, program, collection_name):
+    if not snapshot or not snapshot.exists:
+        return {}
+    return decrypt_record(facility_id, snapshot.to_dict() or {}, program, collection_name)
+
+
 def art_audit(db, context, action, uic=None):
     """Write compact audit metadata for successful ART CREATE, UPDATE, or ARCHIVE actions only."""
     action = str(action or "").upper()
@@ -1472,7 +1499,7 @@ def art_audit(db, context, action, uic=None):
             "event_id": ref.id,
             "action": action,
             "record_type": "ART",
-            "uic": uic or "",
+            "uic_bidx": blind_index(context["facility_id"], "uic", uic),
             "facility_id": context["facility_id"],
             "staff_uid": context["uid"],
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1504,84 +1531,64 @@ def art_registry():
     if error:
         return error
     try:
-        db = art_get_tenant_db(context["facility_id"])
+        facility_id = context["facility_id"]
+        db = art_get_tenant_db(facility_id)
         registry_docs = list(db.collection("clients_registry").stream())
         demo_docs = {
-            snap.id: (snap.to_dict() or {})
+            snap.id: clinical_decode(facility_id, snap, "ART", "clients_demographics")
             for snap in db.collection("clients_demographics").stream()
         }
 
         records = []
         for snap in registry_docs:
-            uic = snap.id
-            registry = snap.to_dict() or {}
-
-            # Soft-deleted/archived ART records remain in Firestore,
-            # but must not appear in the normal active registry.
+            registry = clinical_decode(facility_id, snap, "ART", "clients_registry")
+            uic = str(registry.get("uic") or "").strip()
+            if not uic:
+                raise DataEncryptionError("Encrypted ART record is missing its UIC.")
             if registry.get("isArchived", False) is True:
                 continue
-
-            demo = demo_docs.get(uic, {})
-
-            # Defensive check in case only the demographics document
-            # carries the archive marker.
+            demo = demo_docs.get(snap.id, {})
             if demo.get("isArchived", False) is True:
                 continue
-
-            records.append({
-                "id": uic,
-                "registry": registry,
-                "demographics": demo,
-            })
-        return jsonify({"success": True, "facility_id": context["facility_id"], "records": records}), 200
+            records.append({"id": uic, "registry": registry, "demographics": demo})
+        return jsonify({"success": True, "facility_id": facility_id, "records": records}), 200
     except Exception as registry_error:
-        # Keep the client response generic, but log the real server-side cause.
-        # This is essential for diagnosing tenant Firestore quota, permission,
-        # network, and timeout errors without exposing internals to the browser.
-        print(
-            "ART REGISTRY LOAD FAILED:",
-            {
-                "facility_id": context.get("facility_id"),
-                "staff_email": context.get("email"),
-                "error_type": type(registry_error).__name__,
-                "error": repr(registry_error),
-            },
-            flush=True,
+        app.logger.exception(
+            "ART REGISTRY LOAD FAILED | facility=%s | error_type=%s",
+            context.get("facility_id"), type(registry_error).__name__
         )
-        import traceback
-        traceback.print_exc()
-        return jsonify({"success": False, "error": "Unable to load ART registry. Check server logs for the facility-specific cause."}), 503
+        return jsonify({"success": False, "error": "Unable to load ART registry. Verify encryption configuration and server logs."}), 503
 
 
-@app.route("/api/art/client/<uic>", methods=["GET"])
-def art_client(uic):
+@app.route("/api/art/client/lookup", methods=["POST"])
+def art_client_lookup():
     context, error = get_art_staff_context()
     if error:
         return error
-    normalized = art_normalize_uic(uic)
+    if not verify_art_csrf_token():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+    payload = request.get_json(silent=True) or {}
+    normalized = art_normalize_uic(payload.get("uic"))
     if not normalized:
         return jsonify({"success": False, "error": "Invalid UIC."}), 400
     try:
-        db = art_get_tenant_db(context["facility_id"])
-        demo_snap = db.collection("clients_demographics").document(normalized).get()
-        reg_snap = db.collection("clients_registry").document(normalized).get()
+        facility_id = context["facility_id"]
+        db = art_get_tenant_db(facility_id)
+        demo_ref = clinical_document_ref(db, facility_id, "ART", "clients_demographics", normalized)
+        reg_ref = clinical_document_ref(db, facility_id, "ART", "clients_registry", normalized)
+        demo_snap, reg_snap = demo_ref.get(), reg_ref.get()
         if not demo_snap.exists and not reg_snap.exists:
             return jsonify({"success": False, "error": "Client record not found."}), 404
         return jsonify({
             "success": True,
             "uic": normalized,
-            "demographics": demo_snap.to_dict() if demo_snap.exists else {},
-            "registry": reg_snap.to_dict() if reg_snap.exists else {},
+            "demographics": clinical_decode(facility_id, demo_snap, "ART", "clients_demographics"),
+            "registry": clinical_decode(facility_id, reg_snap, "ART", "clients_registry"),
         }), 200
     except Exception as exc:
-        app.logger.exception(
-        "ART CLIENT LOOKUP FAILED | error_type=%s",
-        type(exc).__name__
-    )
-    return jsonify({
-        "success": False,
-        "error": "Unable to load ART client record."
-    }), 503
+        app.logger.exception("ART CLIENT LOOKUP FAILED | error_type=%s", type(exc).__name__)
+        return jsonify({"success": False, "error": "Unable to load ART client record."}), 503
+
 
 @app.route("/api/art/client", methods=["POST"])
 def art_save_client():
@@ -1639,11 +1646,11 @@ def art_save_client():
         is_new_record = payload.get("is_new_record") is True
 
         # Facility-local duplicate lock: reject a duplicate UIC on creation.
-        existing_demo_ref = db.collection("clients_demographics").document(uic)
-        existing_reg_ref = db.collection("clients_registry").document(uic)
+        existing_demo_ref = clinical_document_ref(db, context["facility_id"], "ART", "clients_demographics", uic)
+        existing_reg_ref = clinical_document_ref(db, context["facility_id"], "ART", "clients_registry", uic)
         existing_demo = existing_demo_ref.get()
         existing_reg = existing_reg_ref.get()
-        existing_demo_data = existing_demo.to_dict() if existing_demo.exists else {}
+        existing_demo_data = clinical_decode(context["facility_id"], existing_demo, "ART", "clients_demographics")
 
         # Server-owned clinical history: append only when a value changes.
         # The authenticated staff identity is always taken from the verified session.
@@ -1723,24 +1730,31 @@ def art_save_client():
         # Client Code must be unique within this facility, including on edits;
         # a record is allowed to retain its own current code.
         if serial and serial != "---":
-            code_key = serial.casefold()
+            code_index = blind_index(context["facility_id"], "client_code", serial)
+            current_document_id = document_id(context["facility_id"], "ART", "clients_registry", uic)
             for collection_name in ("clients_demographics", "clients_registry"):
-                matches = db.collection(collection_name).where("generated_serial_code", "==", serial).stream()
+                matches = db.collection(collection_name).where("client_code_bidx", "==", code_index).stream()
                 for match in matches:
-                    if match.id != uic:
+                    if match.id != current_document_id:
+                        existing_record = clinical_decode(context["facility_id"], match, "ART", collection_name)
                         return jsonify({
                             "success": False,
                             "error": f"Client Code already exists check [{serial}]",
-                            "duplicate": {"field": "Client Code", "value": serial, "existing_uic": match.id}
+                            "duplicate": {"field": "Client Code", "value": serial, "existing_uic": existing_record.get("uic", "")}
                         }), 409
         audit_action = "UPDATE" if (existing_demo.exists or existing_reg.exists) else "CREATE"
         batch = db.batch()
-        batch.set(db.collection("clients_demographics").document(uic), demo, merge=True)
-        batch.set(db.collection("clients_registry").document(uic), reg, merge=True)
+        batch.set(existing_demo_ref, clinical_encode(context["facility_id"], "ART", "clients_demographics", uic, demo), merge=True)
+        batch.set(existing_reg_ref, clinical_encode(context["facility_id"], "ART", "clients_registry", uic, reg), merge=True)
         batch.set(db.collection("facility_profile").document("serial_counters"), {
-            "meta_counters_state": counter_state,
+            "meta_counters_state_enc": encrypt_value(
+                context["facility_id"], counter_state,
+                "facility-profile:serial-counters:meta_counters_state"
+            ),
+            # Remove older plaintext counter/client-code fields if present.
+            "meta_counters_state": firestore.DELETE_FIELD,
+            "last_generated_code": firestore.DELETE_FIELD,
             "last_recorded_year": datetime.now().year,
-            "last_generated_code": serial,
             "lastUpdatedAt": now,
             "lastUpdatedBy": context["name"],
         }, merge=True)
@@ -1753,8 +1767,8 @@ def art_save_client():
         return jsonify({"success": False, "error": "Unable to save ART client record."}), 503
 
 
-@app.route("/api/art/client/<uic>", methods=["DELETE"])
-def art_delete_client(uic):
+@app.route("/api/art/client/archive", methods=["POST"])
+def art_delete_client():
     """
     Soft-delete an ART client.
 
@@ -1776,7 +1790,8 @@ def art_delete_client(uic):
             "error": "CSRF validation failed."
         }), 403
 
-    normalized = art_normalize_uic(uic)
+    delete_payload = request.get_json(silent=True) or {}
+    normalized = art_normalize_uic(delete_payload.get("uic"))
     if not normalized:
         return jsonify({
             "success": False,
@@ -1786,8 +1801,8 @@ def art_delete_client(uic):
     try:
         db = art_get_tenant_db(context["facility_id"])
 
-        demo_ref = db.collection("clients_demographics").document(normalized)
-        reg_ref = db.collection("clients_registry").document(normalized)
+        demo_ref = clinical_document_ref(db, context["facility_id"], "ART", "clients_demographics", normalized)
+        reg_ref = clinical_document_ref(db, context["facility_id"], "ART", "clients_registry", normalized)
 
         demo_snap = demo_ref.get()
         reg_snap = reg_ref.get()
@@ -1800,8 +1815,8 @@ def art_delete_client(uic):
                 "uic": normalized
             }), 200
 
-        demo_data = demo_snap.to_dict() if demo_snap.exists else {}
-        reg_data = reg_snap.to_dict() if reg_snap.exists else {}
+        demo_data = clinical_decode(context["facility_id"], demo_snap, "ART", "clients_demographics")
+        reg_data = clinical_decode(context["facility_id"], reg_snap, "ART", "clients_registry")
 
         # Prevent repeatedly archiving an already archived record.
         if (
@@ -1819,7 +1834,7 @@ def art_delete_client(uic):
         now = datetime.now(timezone.utc).isoformat()
 
         archive_ref = db.collection("deleted_logs").document(
-            f"{normalized}_ART_REV_{int(time.time() * 1000)}"
+            "ART_ARCHIVE_" + secrets.token_urlsafe(24)
         )
 
         archive_payload = {
@@ -1862,6 +1877,8 @@ def art_delete_client(uic):
             },
         }
 
+        archive_payload = encrypt_archive_payload(context["facility_id"], archive_payload)
+
         archive_meta = {
             "isArchived": True,
             "archivedAt": now,
@@ -1881,14 +1898,14 @@ def art_delete_client(uic):
         if demo_snap.exists:
             batch.set(
                 demo_ref,
-                archive_meta,
+                clinical_encrypt_patch(context["facility_id"], "ART", "clients_demographics", archive_meta),
                 merge=True
             )
 
         if reg_snap.exists:
             batch.set(
                 reg_ref,
-                archive_meta,
+                clinical_encrypt_patch(context["facility_id"], "ART", "clients_registry", archive_meta),
                 merge=True
             )
 
@@ -1911,9 +1928,9 @@ def art_delete_client(uic):
                 "archive_payload": archive_payload,
             })
             if archive_sync_error:
-                print("ART archive Sheets mirror did not complete for", normalized)
+                app.logger.warning("ART archive Sheets mirror did not complete | facility=%s", context.get("facility_id"))
         except Exception as archive_sync_exc:
-            print("ART archive Sheets mirror failed:", repr(archive_sync_exc))
+            app.logger.warning("ART archive Sheets mirror failed | error_type=%s", type(archive_sync_exc).__name__)
 
         art_audit(
             db,
@@ -1932,9 +1949,9 @@ def art_delete_client(uic):
         }), 200
 
     except Exception as error:
-        print(
-            "Unable to soft-delete ART client:",
-            repr(error)
+        app.logger.exception(
+            "ART ARCHIVE FAILED | facility=%s | error_type=%s",
+            context.get("facility_id"), type(error).__name__
         )
         return jsonify({
             "success": False,
@@ -2104,7 +2121,7 @@ def prep_audit(db, context, action, uic=None):
             "event_id": ref.id,
             "action": action,
             "record_type": "PrEP",
-            "uic": uic or "",
+            "uic_bidx": blind_index(context["facility_id"], "uic", uic),
             "facility_id": context["facility_id"],
             "staff_uid": context["uid"],
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -2139,72 +2156,60 @@ def prep_registry():
     context, error = get_prep_staff_context()
     if error:
         return error
-
     try:
-        db = prep_get_tenant_db(context["facility_id"])
-        registry_docs = db.collection("prep_registry").stream()
-        demographic_docs = db.collection("prep_demographics").stream()
-
-        demographics = {
-            doc.id: doc.to_dict() or {}
-            for doc in demographic_docs
+        facility_id = context["facility_id"]
+        db = prep_get_tenant_db(facility_id)
+        registry_docs = list(db.collection("prep_registry").stream())
+        demographic_docs = {
+            doc.id: clinical_decode(facility_id, doc, "PREP", "prep_demographics")
+            for doc in db.collection("prep_demographics").stream()
         }
-
         records = []
         for doc in registry_docs:
-            records.append({
-                "uic": doc.id,
-                "registry": doc.to_dict() or {},
-                "demographics": demographics.get(doc.id, {}),
-            })
-
-        return jsonify({
-            "success": True,
-            "facility_id": context["facility_id"],
-            "records": records,
-        }), 200
-    except Exception:
-        return jsonify({
-            "success": False,
-            "error": "Unable to load PrEP registry."
-        }), 503
+            registry = clinical_decode(facility_id, doc, "PREP", "prep_registry")
+            uic = str(registry.get("uic") or "").strip()
+            if not uic:
+                raise DataEncryptionError("Encrypted PrEP record is missing its UIC.")
+            if registry.get("isArchived", False) is True:
+                continue
+            demographics = demographic_docs.get(doc.id, {})
+            if demographics.get("isArchived", False) is True:
+                continue
+            records.append({"uic": uic, "registry": registry, "demographics": demographics})
+        return jsonify({"success": True, "facility_id": facility_id, "records": records}), 200
+    except Exception as exc:
+        app.logger.exception("PREP REGISTRY LOAD FAILED | facility=%s | error_type=%s", context.get("facility_id"), type(exc).__name__)
+        return jsonify({"success": False, "error": "Unable to load PrEP registry. Verify encryption configuration and server logs."}), 503
 
 
-@app.route("/api/prep/client/<uic>", methods=["GET"])
-def prep_client(uic):
+@app.route("/api/prep/client/lookup", methods=["POST"])
+def prep_client_lookup():
     context, error = get_prep_staff_context()
     if error:
         return error
-
-    normalized = prep_normalize_uic(uic)
+    if not verify_prep_csrf_token():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+    payload = request.get_json(silent=True) or {}
+    normalized = prep_normalize_uic(payload.get("uic"))
     if not normalized:
-        return jsonify({
-            "success": False,
-            "error": "Invalid UIC."
-        }), 400
-
+        return jsonify({"success": False, "error": "Invalid UIC."}), 400
     try:
-        db = prep_get_tenant_db(context["facility_id"])
-        demo_snap = db.collection("prep_demographics").document(normalized).get()
-        reg_snap = db.collection("prep_registry").document(normalized).get()
-
+        facility_id = context["facility_id"]
+        db = prep_get_tenant_db(facility_id)
+        demo_ref = clinical_document_ref(db, facility_id, "PREP", "prep_demographics", normalized)
+        reg_ref = clinical_document_ref(db, facility_id, "PREP", "prep_registry", normalized)
+        demo_snap, reg_snap = demo_ref.get(), reg_ref.get()
         if not demo_snap.exists and not reg_snap.exists:
-            return jsonify({
-                "success": False,
-                "error": "PrEP client record not found."
-            }), 404
-
+            return jsonify({"success": False, "error": "PrEP client record not found."}), 404
         return jsonify({
             "success": True,
             "uic": normalized,
-            "demographics": demo_snap.to_dict() if demo_snap.exists else {},
-            "registry": reg_snap.to_dict() if reg_snap.exists else {},
+            "demographics": clinical_decode(facility_id, demo_snap, "PREP", "prep_demographics"),
+            "registry": clinical_decode(facility_id, reg_snap, "PREP", "prep_registry"),
         }), 200
-    except Exception:
-        return jsonify({
-            "success": False,
-            "error": "Unable to load PrEP client record."
-        }), 503
+    except Exception as exc:
+        app.logger.exception("PREP CLIENT LOOKUP FAILED | error_type=%s", type(exc).__name__)
+        return jsonify({"success": False, "error": "Unable to load PrEP client record."}), 503
 
 
 @app.route("/api/prep/client", methods=["POST"])
@@ -2264,11 +2269,11 @@ def prep_save_client():
 
         db = prep_get_tenant_db(context["facility_id"])
         is_new_record = payload.get("is_new_record") is True
-        existing_demo_ref = db.collection("prep_demographics").document(normalized)
-        existing_reg_ref = db.collection("prep_registry").document(normalized)
+        existing_demo_ref = clinical_document_ref(db, context["facility_id"], "PREP", "prep_demographics", normalized)
+        existing_reg_ref = clinical_document_ref(db, context["facility_id"], "PREP", "prep_registry", normalized)
         existing_demo = existing_demo_ref.get()
         existing_reg = existing_reg_ref.get()
-        existing_demo_data = existing_demo.to_dict() if existing_demo.exists else {}
+        existing_demo_data = clinical_decode(context["facility_id"], existing_demo, "PREP", "prep_demographics")
 
         # Server-owned clinical history: append only when a value changes.
         # The authenticated staff identity is always taken from the verified session.
@@ -2347,19 +2352,22 @@ def prep_save_client():
 
         serial = str(demographics.get("generated_serial_code") or registry.get("generated_serial_code") or "---").strip()
         if serial and serial != "---":
+            code_index = blind_index(context["facility_id"], "client_code", serial)
+            current_document_id = document_id(context["facility_id"], "PREP", "prep_registry", normalized)
             for collection_name in ("prep_demographics", "prep_registry"):
-                matches = db.collection(collection_name).where("generated_serial_code", "==", serial).stream()
+                matches = db.collection(collection_name).where("client_code_bidx", "==", code_index).stream()
                 for match in matches:
-                    if match.id != normalized:
+                    if match.id != current_document_id:
+                        existing_record = clinical_decode(context["facility_id"], match, "PREP", collection_name)
                         return jsonify({
                             "success": False,
                             "error": f"Client Code already exists check [{serial}]",
-                            "duplicate": {"field": "Client Code", "value": serial, "existing_uic": match.id}
+                            "duplicate": {"field": "Client Code", "value": serial, "existing_uic": existing_record.get("uic", "")}
                         }), 409
 
         
-        demo_ref = db.collection("prep_demographics").document(normalized)
-        reg_ref = db.collection("prep_registry").document(normalized)
+        demo_ref = existing_demo_ref
+        reg_ref = existing_reg_ref
 
         audit_action = "UPDATE" if (existing_demo.exists or existing_reg.exists) else "CREATE"
 
@@ -2367,8 +2375,8 @@ def prep_save_client():
         batch = db.batch()
 
         # Save both records atomically
-        batch.set(demo_ref, demographics, merge=True)
-        batch.set(reg_ref, registry, merge=True)
+        batch.set(demo_ref, clinical_encode(context["facility_id"], "PREP", "prep_demographics", normalized, demographics), merge=True)
+        batch.set(reg_ref, clinical_encode(context["facility_id"], "PREP", "prep_registry", normalized, registry), merge=True)
         batch.commit()
 
 
@@ -2385,11 +2393,10 @@ def prep_save_client():
 
     except Exception as exc:
         app.logger.exception(
-        "PREP SAVE FAILURE | UIC=%s | FACILITY=%s | ERROR=%r",
-        normalized,
-        context.get("facility_id"),
-        exc
-    )
+            "PREP SAVE FAILURE | facility=%s | error_type=%s",
+            context.get("facility_id"),
+            type(exc).__name__
+        )
 
     return jsonify({
         "success": False,
@@ -2397,8 +2404,8 @@ def prep_save_client():
     }), 503
 
 
-@app.route("/api/prep/client/<uic>", methods=["DELETE"])
-def prep_delete_client(uic):
+@app.route("/api/prep/client/archive", methods=["POST"])
+def prep_delete_client():
     """
     Archive and remove an active PrEP client record.
 
@@ -2443,7 +2450,8 @@ def prep_delete_client(uic):
     # 3. NORMALIZE + VALIDATE UIC
     # =========================================================
 
-    normalized = prep_normalize_uic(uic)
+    delete_payload = request.get_json(silent=True) or {}
+    normalized = prep_normalize_uic(delete_payload.get("uic"))
 
     if not normalized:
         return jsonify({
@@ -2464,15 +2472,8 @@ def prep_delete_client(uic):
         # 5. LOCATE ACTIVE PREP DOCUMENTS
         # =====================================================
 
-        demo_ref = (
-            db.collection("prep_demographics")
-            .document(normalized)
-        )
-
-        reg_ref = (
-            db.collection("prep_registry")
-            .document(normalized)
-        )
+        demo_ref = clinical_document_ref(db, context["facility_id"], "PREP", "prep_demographics", normalized)
+        reg_ref = clinical_document_ref(db, context["facility_id"], "PREP", "prep_registry", normalized)
 
         demo_snap = demo_ref.get()
         reg_snap = reg_ref.get()
@@ -2494,26 +2495,14 @@ def prep_delete_client(uic):
         # 7. CAPTURE COMPLETE HISTORICAL SNAPSHOT
         # =====================================================
 
-        demo_data = (
-            demo_snap.to_dict()
-            if demo_snap.exists
-            else {}
-        )
-
-        registry_data = (
-            reg_snap.to_dict()
-            if reg_snap.exists
-            else {}
-        )
+        demo_data = clinical_decode(context["facility_id"], demo_snap, "PREP", "prep_demographics")
+        registry_data = clinical_decode(context["facility_id"], reg_snap, "PREP", "prep_registry")
 
         # =====================================================
         # 8. CREATE UNIQUE ARCHIVE DOCUMENT
         # =====================================================
 
-        archive_id = (
-            f"{normalized}_PREP_ARCHIVE_"
-            f"{int(time.time() * 1000)}"
-        )
+        archive_id = "PREP_ARCHIVE_" + secrets.token_urlsafe(24)
 
         archive_ref = (
             db.collection("prep_archive")
@@ -2627,6 +2616,8 @@ def prep_delete_client(uic):
             }
         }
 
+        archive_payload = encrypt_archive_payload(context["facility_id"], archive_payload)
+
         # =====================================================
         # 10. ATOMIC FIRESTORE BATCH
         #
@@ -2682,9 +2673,9 @@ def prep_delete_client(uic):
                 "archive_payload": archive_payload,
             })
             if archive_sync_error:
-                print("PrEP archive Sheets mirror did not complete for", normalized)
+                app.logger.warning("PrEP archive Sheets mirror did not complete | facility=%s", context.get("facility_id"))
         except Exception as archive_sync_exc:
-            print("PrEP archive Sheets mirror failed:", repr(archive_sync_exc))
+            app.logger.warning("PrEP archive Sheets mirror failed | error_type=%s", type(archive_sync_exc).__name__)
 
         # =====================================================
         # 11. AUDIT LOG
@@ -2732,10 +2723,9 @@ def prep_delete_client(uic):
     except Exception as exc:
 
         app.logger.exception(
-            "PREP ARCHIVE/DELETE FAILED | "
-            "UIC=%s | Facility=%s",
-            normalized,
-            context.get("facility_id")
+            "PREP ARCHIVE/DELETE FAILED | Facility=%s | ErrorType=%s",
+            context.get("facility_id"),
+            type(exc).__name__
         )
 
         return jsonify({
@@ -3017,7 +3007,7 @@ def art_export_date_matches(value, start_date, end_date):
     return True
 
 
-def art_export_registry_records(db):
+def art_export_registry_records(db, facility_id):
     """
     Load active ART records from the tenant database.
 
@@ -3029,16 +3019,16 @@ def art_export_registry_records(db):
     )
 
     demographics_docs = {
-        snap.id: (snap.to_dict() or {})
+        snap.id: clinical_decode(facility_id, snap, "ART", "clients_demographics")
         for snap in db.collection("clients_demographics").stream()
     }
 
     records = []
 
     for snap in registry_docs:
-        uic = snap.id
-        registry = snap.to_dict() or {}
-        demographics = demographics_docs.get(uic, {})
+        registry = clinical_decode(facility_id, snap, "ART", "clients_registry")
+        uic = str(registry.get("uic") or "").strip()
+        demographics = demographics_docs.get(snap.id, {})
 
         # Active export must never include soft-deleted records.
         if registry.get("isArchived", False) is True:
@@ -3058,7 +3048,7 @@ def art_export_registry_records(db):
     return records
 
 
-def art_export_deleted_records(db):
+def art_export_deleted_records(db, facility_id):
     """
     Load only archived ART records from deleted_logs.
 
@@ -3068,7 +3058,12 @@ def art_export_deleted_records(db):
     records = []
 
     for snap in db.collection("deleted_logs").stream():
-        data = snap.to_dict() or {}
+        stored_data = snap.to_dict() or {}
+        if stored_data.get("cryptoVersion") == 1:
+            data = decrypt_archive_payload(facility_id, stored_data)
+        else:
+            # No plaintext/legacy fallback: only archives created by the encrypted writer are exportable.
+            continue
 
         record_type = str(
             data.get("record_type", "")
@@ -3135,38 +3130,17 @@ def art_export_page():
     return render_template("export.html")
 
 
-# GOOGLE SHEETS BACKUP — SERVER-SIDE, TENANT-SCOPED
+# GOOGLE SHEETS BACKUP — SERVER-SIDE, TENANT-SCOPED, CIPHERTEXT ONLY
 # =========================================================
 
 SHEETS_BACKUP_TIMEOUT_SECONDS = 20
-
-
-def _sheets_backup_scalar(value, default="---"):
-    """Convert Firestore values into safe, compact Apps Script cell values."""
-    if value is None or value == "":
-        return default
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False, default=str)
-    if hasattr(value, "isoformat"):
-        try:
-            return value.isoformat()
-        except Exception:
-            pass
-    return str(value)
-
-
-def _sheets_backup_latest_log(logs, value_keys, date_keys=()):
-    """Pick the last populated log item from a list of history objects."""
-    if not isinstance(logs, list):
-        return "---", "---"
-    for item in reversed(logs):
-        if not isinstance(item, dict):
-            continue
-        value = next((item.get(k) for k in value_keys if item.get(k) not in (None, "")), None)
-        date = next((item.get(k) for k in date_keys if item.get(k) not in (None, "")), None)
-        if value is not None or date is not None:
-            return _sheets_backup_scalar(value), _sheets_backup_scalar(date)
-    return "---", "---"
+def _sheets_encrypted_document(snapshot, collection_name):
+    """Return a Firestore document envelope only when all clinical fields are ciphertext."""
+    if not snapshot or not snapshot.exists:
+        raise DataEncryptionError("Encrypted backup is incomplete: a record document is missing.")
+    return build_encrypted_backup_document(
+        collection_name, snapshot.id, snapshot.to_dict() or {}
+    )
 
 
 def _sheets_backup_post(context, payload):
@@ -3242,56 +3216,35 @@ def art_sheets_backup():
     if not uic:
         return jsonify({"success": False, "error": "A valid UIC is required."}), 400
     try:
-        db = art_get_tenant_db(context["facility_id"])
-        demo_snap = db.collection("clients_demographics").document(uic).get()
-        reg_snap = db.collection("clients_registry").document(uic).get()
-        if not demo_snap.exists and not reg_snap.exists:
-            return jsonify({"success": False, "error": "ART record not found in this facility."}), 404
-        demo, reg = (demo_snap.to_dict() or {}), (reg_snap.to_dict() or {})
-        vl_value, vl_date = _sheets_backup_latest_log(demo.get("vlLogs", []), ("result", "vlValue", "value", "count"), ("date", "testDate", "collectionDate"))
-        cd4_value, _ = _sheets_backup_latest_log(demo.get("cd4Logs", []), ("result", "cd4Count", "value", "count"), ("date", "testDate"))
-        oi_logs = demo.get("oiLogs", []) if isinstance(demo.get("oiLogs", []), list) else []
-        payload = {
-            "record_type": "ART", "uic": uic,
-            "ohasis_url": demo.get("ohasisUrl", "---"),
-            "art_enrollment_date": reg.get("artEnrollmentDate", demo.get("artDate", "---")),
-            "first_name": demo.get("firstName", "---"), "last_name": demo.get("lastName", "---"),
-            "central_id": demo.get("centralId", demo.get("central_id", "---")),
-            "patient_code": demo.get("generated_serial_code", reg.get("generated_serial_code", "---")),
-            "live_vl_value": reg.get("vlValue", vl_value), "live_vl_status": reg.get("vlStatus", "---"),
-            "live_cd4_value": reg.get("latestCd4Count", cd4_value), "current_retention_status": reg.get("retentionStatus", demo.get("outcome", "---")),
-            "estimated_next_refill": reg.get("nextRefillDate", "---"),
-            "middle_name": demo.get("middleName", "---"), "suffix": demo.get("suffix", "---"),
-            "sex": demo.get("sex", "---"), "key_population": demo.get("kp", "---"),
-            "birthdate": demo.get("bday", "---"), "calculated_age": demo.get("calculatedAge", "---"),
-            "contact_number": demo.get("contactNumber", "---"), "email_address": demo.get("emailAddress", "---"),
-            "address": demo.get("address", "---"), "philhealth_number": demo.get("philhealthNumber", "---"),
-            "inception_status": demo.get("inception", "---"), "inception_date": demo.get("incDate", "---"),
-            "inception_source": demo.get("incFrom", "---"), "mode_of_transmission": demo.get("modeOfTransmission", "Unknown"),
-            "outcome_date": demo.get("outDate", "---"), "outcome_notes": demo.get("outTo", "---"),
-            "t0_test_date": demo.get("t0Date", "---"), "t0_test_result": demo.get("t0Result", "---"),
-            "arv_regimen_type": demo.get("artRegimen", "---"), "art_initiated_by": demo.get("artBy", "---"),
-            "ipt_status": demo.get("iptChecked", "NO"), "ipt_start_date": demo.get("iptStartDate", "---"), "ipt_completed_date": demo.get("iptEndDate", "---"),
-            "cpt_status": demo.get("cptChecked", "NO"), "cpt_start_date": demo.get("cptStartDate", "---"), "cpt_completed_date": demo.get("cptEndDate", "---"),
-            "tb_status": demo.get("tbStatus", "No active TB"), "tb_treatment_start": demo.get("tbTreatmentStart", "---"), "tb_treatment_completed": demo.get("tbTreatmentCompleted", "---"),
-            "confirmatory_status": demo.get("confirmatoryStatus", "---"), "confirmatory_result": demo.get("confirmatoryResult", "---"),
-            "confirmatory_date": demo.get("confirmatoryDate", "---"), "confirmatory_code": demo.get("confirmatoryCode", "---"),
-            "last_dispense_date": demo.get("dispenseDate", "---"), "pills_dispensed": demo.get("pillsDispensed", 0),
-            "calculated_pills_remaining": reg.get("pillsRemaining", 0), "dispensed_by": demo.get("dispensedBy", "---"),
-            "run_out_date": reg.get("runOutDate", "---"), "history_log_flag": "YES", "last_updated_by": demo.get("lastUpdatedBy", context["name"]),
-            "vl_date": vl_date,
+        facility_id = context["facility_id"]
+        db = art_get_tenant_db(facility_id)
+        demo_snap = clinical_document_ref(db, facility_id, "ART", "clients_demographics", uic).get()
+        reg_snap = clinical_document_ref(db, facility_id, "ART", "clients_registry", uic).get()
+        if not demo_snap.exists or not reg_snap.exists:
+            return jsonify({"success": False, "error": "Complete ART record not found in this facility."}), 404
+
+        encrypted_documents = [
+            _sheets_encrypted_document(demo_snap, "clients_demographics"),
+            _sheets_encrypted_document(reg_snap, "clients_registry"),
+        ]
+        backup_payload = {
+            "backup_format": "tenant-db-encrypted-record-v1",
+            "backup_id": secrets.token_urlsafe(18),
+            "record_type": "ART",
+            "crypto_version": CRYPTO_VERSION,
+            # Apps Script stores this ciphertext-only JSON string in chunked cells.
+            "encrypted_record": json.dumps(encrypted_documents, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
         }
-        for i in range(1, 6):
-            item = oi_logs[i-1] if len(oi_logs) >= i and isinstance(oi_logs[i-1], dict) else {}
-            payload[f"oi_{i}_name"] = item.get("name", item.get("type", "---"))
-            payload[f"oi_{i}_date"] = item.get("date", "---")
-        _, post_error = _sheets_backup_post(context, payload)
+        _, post_error = _sheets_backup_post(context, backup_payload)
         if post_error:
             return post_error
-        return jsonify({"success": True, "message": "ART record backed up to Google Sheets.", "uic": uic}), 200
+        return jsonify({"success": True, "message": "Encrypted ART record backed up to Google Sheets."}), 200
+    except DataEncryptionError as error:
+        app.logger.warning("ART encrypted Sheets backup blocked | facility=%s | reason=%s", context["facility_id"], str(error))
+        return jsonify({"success": False, "error": "Backup blocked: the stored ART record is not fully application-encrypted."}), 409
     except Exception as error:
-        print("ART Google Sheets backup failed:", repr(error))
-        return jsonify({"success": False, "error": "Unable to back up ART record."}), 503
+        app.logger.exception("ART encrypted Google Sheets backup failed | facility=%s | error_type=%s", context["facility_id"], type(error).__name__)
+        return jsonify({"success": False, "error": "Unable to back up encrypted ART record."}), 503
 
 
 @app.route("/api/prep/sheets-backup", methods=["POST"])
@@ -3306,38 +3259,35 @@ def prep_sheets_backup():
     if not uic:
         return jsonify({"success": False, "error": "A valid UIC is required."}), 400
     try:
-        db = prep_get_tenant_db(context["facility_id"])
-        demo_snap = db.collection("prep_demographics").document(uic).get()
-        reg_snap = db.collection("prep_registry").document(uic).get()
-        if not demo_snap.exists and not reg_snap.exists:
-            return jsonify({"success": False, "error": "PrEP record not found in this facility."}), 404
-        demo, reg = (demo_snap.to_dict() or {}), (reg_snap.to_dict() or {})
-        payload = {
-            "record_type": "PREP", "uic": uic,
-            "ohasis_url": demo.get("ohasisUrl", "---"), "prep_enrollment_date": reg.get("prepEnrollmentDate", demo.get("prepDate", "---")),
-            "patient_code": demo.get("generated_serial_code", reg.get("generated_serial_code", "---")),
-            "first_name": demo.get("firstName", "---"), "middle_name": demo.get("middleName", "---"),
-            "last_name": demo.get("lastName", "---"), "suffix": demo.get("suffix", "---"),
-            "sex": demo.get("sex", "---"), "key_population": demo.get("kp", "---"),
-            "birthdate": demo.get("bday", "---"), "calculated_age": demo.get("calculatedAge", "---"),
-            "contact_number": demo.get("contactNumber", "---"), "email_address": demo.get("emailAddress", "---"),
-            "address": demo.get("address", "---"), "prep_status": reg.get("prepStatus", demo.get("prepStatus", "---")),
-            "prep_intended_dosage": reg.get("prepDosage", demo.get("prepDosage", "---")),
-            "prep_regimen": reg.get("prepRegimen", demo.get("prepRegimen", "---")),
-            "t0_test_date": demo.get("t0Date", "---"), "t0_test_result": demo.get("t0Result", "---"),
-            "serum_creatinine": demo.get("serumCreatinine", "---"), "creatinine_clearance": demo.get("creatinineClearance", "---"),
-            "weight": demo.get("weight", "---"), "sti_diagnoses": demo.get("stiLogs", "None"),
-            "gaht_status": demo.get("gahtSpecify", demo.get("gahtToggle", "No")),
-            "last_updated_by": demo.get("lastUpdatedBy", context["name"]),
+        facility_id = context["facility_id"]
+        db = prep_get_tenant_db(facility_id)
+        demo_snap = clinical_document_ref(db, facility_id, "PREP", "prep_demographics", uic).get()
+        reg_snap = clinical_document_ref(db, facility_id, "PREP", "prep_registry", uic).get()
+        if not demo_snap.exists or not reg_snap.exists:
+            return jsonify({"success": False, "error": "Complete PrEP record not found in this facility."}), 404
+
+        encrypted_documents = [
+            _sheets_encrypted_document(demo_snap, "prep_demographics"),
+            _sheets_encrypted_document(reg_snap, "prep_registry"),
+        ]
+        backup_payload = {
+            "backup_format": "tenant-db-encrypted-record-v1",
+            "backup_id": secrets.token_urlsafe(18),
+            "record_type": "PREP",
+            "crypto_version": CRYPTO_VERSION,
+            # Apps Script stores this ciphertext-only JSON string in chunked cells.
+            "encrypted_record": json.dumps(encrypted_documents, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
         }
-        _, post_error = _sheets_backup_post(context, payload)
+        _, post_error = _sheets_backup_post(context, backup_payload)
         if post_error:
             return post_error
-        return jsonify({"success": True, "message": "PrEP record backed up to Google Sheets.", "uic": uic}), 200
+        return jsonify({"success": True, "message": "Encrypted PrEP record backed up to Google Sheets."}), 200
+    except DataEncryptionError as error:
+        app.logger.warning("PrEP encrypted Sheets backup blocked | facility=%s | reason=%s", context["facility_id"], str(error))
+        return jsonify({"success": False, "error": "Backup blocked: the stored PrEP record is not fully application-encrypted."}), 409
     except Exception as error:
-        print("PrEP Google Sheets backup failed:", repr(error))
-        return jsonify({"success": False, "error": "Unable to back up PrEP record."}), 503
-
+        app.logger.exception("PrEP encrypted Google Sheets backup failed | facility=%s | error_type=%s", context["facility_id"], type(error).__name__)
+        return jsonify({"success": False, "error": "Unable to back up encrypted PrEP record."}), 503
 
 
 
@@ -3484,9 +3434,9 @@ def art_export():
         )
 
         if scope == "deleted":
-            source_records = art_export_deleted_records(db)
+            source_records = art_export_deleted_records(db, context["facility_id"])
         else:
-            source_records = art_export_registry_records(db)
+            source_records = art_export_registry_records(db, context["facility_id"])
 
         rows = []
 
@@ -3922,29 +3872,29 @@ def batch_import_clients():
             # -------------------------------------------------
 
             if has_art_data:
-                art_demo_ref = db.collection("clients_demographics").document(uic)
-                art_reg_ref = db.collection("clients_registry").document(uic)
+                art_demo_ref = clinical_document_ref(db, facility_id, "ART", "clients_demographics", uic)
+                art_reg_ref = clinical_document_ref(db, facility_id, "ART", "clients_registry", uic)
                 existing_art_demo_snap = art_demo_ref.get()
                 existing_art_reg_snap = art_reg_ref.get()
 
                 if art_demo:
                     art_demo = merge_nonblank(
-                        existing_art_demo_snap.to_dict() if existing_art_demo_snap.exists else {},
+                        clinical_decode(facility_id, existing_art_demo_snap, "ART", "clients_demographics"),
                         art_demo,
                     )
                     art_demo["lastUpdatedAt"] = now
                     art_demo["lastUpdatedBy"] = context["name"]
-                    batch.set(art_demo_ref, art_demo, merge=True)
+                    batch.set(art_demo_ref, clinical_encode(facility_id, "ART", "clients_demographics", uic, art_demo), merge=True)
                     write_count += 1
 
                 if art_registry:
                     art_registry = merge_nonblank(
-                        existing_art_reg_snap.to_dict() if existing_art_reg_snap.exists else {},
+                        clinical_decode(facility_id, existing_art_reg_snap, "ART", "clients_registry"),
                         art_registry,
                     )
                     art_registry["lastUpdatedAt"] = now
                     art_registry["lastUpdatedBy"] = context["name"]
-                    batch.set(art_reg_ref, art_registry, merge=True)
+                    batch.set(art_reg_ref, clinical_encode(facility_id, "ART", "clients_registry", uic, art_registry), merge=True)
                     write_count += 1
 
             # -------------------------------------------------
@@ -3952,29 +3902,29 @@ def batch_import_clients():
             # -------------------------------------------------
 
             if has_prep_data:
-                prep_demo_ref = db.collection("prep_demographics").document(uic)
-                prep_reg_ref = db.collection("prep_registry").document(uic)
+                prep_demo_ref = clinical_document_ref(db, facility_id, "PREP", "prep_demographics", uic)
+                prep_reg_ref = clinical_document_ref(db, facility_id, "PREP", "prep_registry", uic)
                 existing_prep_demo_snap = prep_demo_ref.get()
                 existing_prep_reg_snap = prep_reg_ref.get()
 
                 if prep_demo:
                     prep_demo = merge_nonblank(
-                        existing_prep_demo_snap.to_dict() if existing_prep_demo_snap.exists else {},
+                        clinical_decode(facility_id, existing_prep_demo_snap, "PREP", "prep_demographics"),
                         prep_demo,
                     )
                     prep_demo["lastUpdatedAt"] = now
                     prep_demo["lastUpdatedBy"] = context["name"]
-                    batch.set(prep_demo_ref, prep_demo, merge=True)
+                    batch.set(prep_demo_ref, clinical_encode(facility_id, "PREP", "prep_demographics", uic, prep_demo), merge=True)
                     write_count += 1
 
                 if prep_registry:
                     prep_registry = merge_nonblank(
-                        existing_prep_reg_snap.to_dict() if existing_prep_reg_snap.exists else {},
+                        clinical_decode(facility_id, existing_prep_reg_snap, "PREP", "prep_registry"),
                         prep_registry,
                     )
                     prep_registry["lastUpdatedAt"] = now
                     prep_registry["lastUpdatedBy"] = context["name"]
-                    batch.set(prep_reg_ref, prep_registry, merge=True)
+                    batch.set(prep_reg_ref, clinical_encode(facility_id, "PREP", "prep_registry", uic, prep_registry), merge=True)
                     write_count += 1
 
             imported_uics.append(uic)
@@ -4061,12 +4011,11 @@ QR_IDENTITY_INDEX_COLLECTION = "client_identity_index"
 
 
 def qr_identity_index_id(facility_id, client_code):
-    """Create a stable private index key; this is NOT the QR cipher."""
-    raw = f"{str(facility_id).strip()}::{str(client_code).strip().casefold()}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    """Create a tenant-keyed blind index; this is NOT the QR cipher."""
+    return blind_index(facility_id, "client_code", client_code)
 
 
-def qr_collect_program_records(db, program):
+def qr_collect_program_records(db, program, facility_id):
     """Read a program's existing documents and index them by Client Code."""
     collection_map = {
         "ART": ("clients_demographics", "clients_registry"),
@@ -4078,7 +4027,7 @@ def qr_collect_program_records(db, program):
     records = {}
     for collection_name in collection_map[program]:
         for snapshot in db.collection(collection_name).stream():
-            data = snapshot.to_dict() or {}
+            data = clinical_decode(facility_id, snapshot, program, collection_name)
             client_code = str(data.get("generated_serial_code") or "").strip()
             if not client_code or client_code == "---":
                 continue
@@ -4118,9 +4067,9 @@ def qr_resolve_and_store_identity(
         return None, "Invalid Client Code."
 
     if art_records is None:
-        art_records = qr_collect_program_records(db, "ART")
+        art_records = qr_collect_program_records(db, "ART", facility_id)
     if prep_records is None:
-        prep_records = qr_collect_program_records(db, "PREP")
+        prep_records = qr_collect_program_records(db, "PREP", facility_id)
 
     key = client_code.casefold()
     art_record = art_records.get(key)
@@ -4153,7 +4102,7 @@ def qr_resolve_and_store_identity(
         new_identity_ref = identity_collection.document()
         txn.set(new_identity_ref, {
             "facility_id": facility_id,
-            "client_code": client_code,
+            "client_code_enc": encrypt_value(facility_id, client_code),
             "created_at": firestore.SERVER_TIMESTAMP,
         })
         txn.set(index_ref, {
@@ -4174,7 +4123,7 @@ def qr_resolve_and_store_identity(
 
     identity_data = {
         "facility_id": facility_id,
-        "client_code": client_code,
+        "client_code_enc": encrypt_value(facility_id, client_code),
         "art_document_id": art_record["document_id"] if art_record else None,
         "prep_document_id": prep_record["document_id"] if prep_record else None,
         "programs": [
@@ -4209,8 +4158,8 @@ def qr_identity_backfill():
         db = art_get_tenant_db(facility_id)
 
         # Read the four source collections once, not once per client.
-        art_records = qr_collect_program_records(db, "ART")
-        prep_records = qr_collect_program_records(db, "PREP")
+        art_records = qr_collect_program_records(db, "ART", facility_id)
+        prep_records = qr_collect_program_records(db, "PREP", facility_id)
         all_keys = set(art_records) | set(prep_records)
 
         processed = 0
@@ -4286,7 +4235,7 @@ def qr_identity_lookup(cipher):
         return jsonify({
             "success": True,
             "cipher": identity_snapshot.id,
-            "client_code": identity.get("client_code"),
+            "client_code": decrypt_value(context["facility_id"], identity.get("client_code_enc")),
             "art_document_id": identity.get("art_document_id"),
             "prep_document_id": identity.get("prep_document_id"),
             "programs": identity.get("programs", []),

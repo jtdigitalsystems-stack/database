@@ -207,8 +207,8 @@
                                             <div><span class="text-slate-400 uppercase text-[10px] block font-bold">Inception Source</span><p id="view-inc-from" class="text-slate-700 mt-0.5 break-words">---</p></div>
                                         </div>
                                         <div class="grid grid-cols-2 gap-4">
-                                            <div><span class="text-slate-400 uppercase text-[10px] block font-bold">Outcome Date</span><p id="view-out-date" class="text-slate-700 font-mono mt-0.5">---</p></div>
-                                            <div><span class="text-slate-400 uppercase text-[10px] block font-bold">Outcome Details</span><p id="view-out-to" class="text-slate-700 mt-0.5 break-words">---</p></div>
+                                            <div><span id="view-out-date-label" class="text-slate-400 uppercase text-[10px] block font-bold">Outcome Date</span><p id="view-out-date" class="text-slate-700 font-mono mt-0.5">---</p></div>
+                                            <div><span id="view-out-to-label" class="text-slate-400 uppercase text-[10px] block font-bold">Outcome Details</span><p id="view-out-to" class="text-slate-700 mt-0.5 break-words">---</p></div>
                                         </div>
                                         <div class="border-t border-slate-200 pt-2">
                                             <span class="text-slate-400 uppercase text-[10px] block font-bold">Mode of Transmission</span>
@@ -247,6 +247,25 @@
                                             <div class="bg-slate-50 p-1 rounded border border-slate-100"><span class="text-[9px] text-slate-400 uppercase font-bold block">IPT Status</span><span id="view-ipt-status" class="font-bold text-[11px]">---</span></div>
                                             <div class="bg-slate-50 p-1 rounded border border-slate-100"><span class="text-[9px] text-slate-400 uppercase font-bold block">CPT Status</span><span id="view-cpt-status" class="font-bold text-[11px]">---</span></div>
                                             <div class="bg-slate-50 p-1 rounded border border-slate-100"><span class="text-[9px] text-slate-400 uppercase font-bold block">TB Status</span><span id="view-tb-status" class="text-[10px] truncate block">---</span></div>
+                                        </div>
+                                        <div class="grid grid-cols-2 gap-3 border-t border-slate-100 pt-2 text-[10px]">
+                                            <div class="space-y-1">
+                                                <span class="text-slate-400 uppercase font-bold block">IPT Dates</span>
+                                                <p class="text-slate-600">Start: <span id="view-ipt-start" class="font-mono font-semibold text-slate-800">---</span></p>
+                                                <p class="text-slate-600">Completed: <span id="view-ipt-end" class="font-mono font-semibold text-slate-800">---</span></p>
+                                            </div>
+                                            <div class="space-y-1">
+                                                <span class="text-slate-400 uppercase font-bold block">CPT Dates</span>
+                                                <p class="text-slate-600">Start: <span id="view-cpt-start" class="font-mono font-semibold text-slate-800">---</span></p>
+                                                <p class="text-slate-600">Completed: <span id="view-cpt-end" class="font-mono font-semibold text-slate-800">---</span></p>
+                                            </div>
+                                        </div>
+                                        <div class="border-t border-slate-100 pt-2 text-[10px]">
+                                            <span class="text-slate-400 uppercase font-bold block">TB Treatment Dates</span>
+                                            <div class="grid grid-cols-2 gap-3 mt-1">
+                                                <p class="text-slate-600">Start: <span id="view-tb-start" class="font-mono font-semibold text-slate-800">---</span></p>
+                                                <p class="text-slate-600">Completed: <span id="view-tb-end" class="font-mono font-semibold text-slate-800">---</span></p>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -1104,9 +1123,27 @@
             if (transoutTick) transoutTick.checked = outcome === 'Trans-out';
         }
 
+        function updateOutcomeFieldLabels(outcome) {
+            const dateLabel = outcome === 'Deceased' ? 'Death Date' :
+                outcome === 'Trans-out' ? 'Trans Out Date' : 'Outcome Date';
+            const detailsLabel = outcome === 'Deceased' ? 'Death Details' :
+                outcome === 'Trans-out' ? 'Trans Out To' : 'Outcome Details';
+
+            const formDateLabel = document.getElementById('lbl-out-date');
+            const formDetailsLabel = document.getElementById('lbl-out-to');
+            const viewDateLabel = document.getElementById('view-out-date-label');
+            const viewDetailsLabel = document.getElementById('view-out-to-label');
+
+            if (formDateLabel) formDateLabel.innerText = dateLabel;
+            if (formDetailsLabel) formDetailsLabel.innerText = detailsLabel;
+            if (viewDateLabel) viewDateLabel.innerText = dateLabel;
+            if (viewDetailsLabel) viewDetailsLabel.innerText = detailsLabel;
+        }
+
         function toggleConditionalFields() {
             const inception = document.getElementById('input-inception').value;
             const outcome = document.getElementById('input-outcome').value;
+            updateOutcomeFieldLabels(outcome);
             
             const incDiv = document.getElementById('cond-inception');
             if (incDiv) {
@@ -1123,13 +1160,6 @@
             const outDiv = document.getElementById('cond-outcome');
             if (outDiv) {
                 outDiv.classList.toggle('hidden', outcome === 'Alive on ART' || outcome === 'Active' || outcome === 'LTFU');
-                if (outcome === 'Deceased') {
-                    document.getElementById('lbl-out-date').innerText = 'Date of Death';
-                    document.getElementById('lbl-out-to').innerText = 'Cause of Death';
-                } else if (outcome === 'Trans-out') {
-                    document.getElementById('lbl-out-date').innerText = 'Trans-out Date';
-                    document.getElementById('lbl-out-to').innerText = 'Trans-out To';
-                }
             }
         }
 
@@ -1626,7 +1656,10 @@
 
         async function fetchClientDocument(uic, mode) {
             try {
-                const response = await secureArtFetch(`/api/art/client/${encodeURIComponent(uic)}`);
+                const response = await secureArtFetch('/api/art/client/lookup', {
+                    method: 'POST',
+                    body: JSON.stringify({ uic })
+                });
                 const demographics = response.demographics || {};
                 const registry = response.registry || {};
                 const mergedData = { ...demographics, ...registry, uic: response.uic || uic };
@@ -1683,6 +1716,7 @@
             
             if(document.getElementById('view-inception')) document.getElementById('view-inception').innerText = (data.inception || '---').toUpperCase();
             if(document.getElementById('view-outcome')) document.getElementById('view-outcome').innerText = (data.outcome || '---').toUpperCase();
+            updateOutcomeFieldLabels(data.outcome || 'Alive on ART');
             if(document.getElementById('view-inc-date')) document.getElementById('view-inc-date').innerText = data.incDate || '---';
             if(document.getElementById('view-inc-from')) document.getElementById('view-inc-from').innerText = data.incFrom || '---';
             if(document.getElementById('view-out-date')) document.getElementById('view-out-date').innerText = data.outDate || '---';
@@ -1701,6 +1735,12 @@
             if(document.getElementById('view-ipt-status')) document.getElementById('view-ipt-status').innerText = data.iptChecked ? 'YES' : 'NO';
             if(document.getElementById('view-cpt-status')) document.getElementById('view-cpt-status').innerText = data.cptChecked ? 'YES' : 'NO';
             if(document.getElementById('view-tb-status')) document.getElementById('view-tb-status').innerText = data.tbStatus || 'No active TB';
+            if(document.getElementById('view-ipt-start')) document.getElementById('view-ipt-start').innerText = data.iptStartDate || data.iptStart || '---';
+            if(document.getElementById('view-ipt-end')) document.getElementById('view-ipt-end').innerText = data.iptEndDate || data.iptEnd || '---';
+            if(document.getElementById('view-cpt-start')) document.getElementById('view-cpt-start').innerText = data.cptStartDate || data.cptStart || '---';
+            if(document.getElementById('view-cpt-end')) document.getElementById('view-cpt-end').innerText = data.cptEndDate || data.cptEnd || '---';
+            if(document.getElementById('view-tb-start')) document.getElementById('view-tb-start').innerText = data.tbTreatmentStart || data.tbStart || '---';
+            if(document.getElementById('view-tb-end')) document.getElementById('view-tb-end').innerText = data.tbTreatmentCompleted || data.tbEnd || '---';
 
             if(document.getElementById('view-confirmatory-status')) document.getElementById('view-confirmatory-status').innerText = (data.confirmatoryStatus || 'Pending').toUpperCase();
             if(document.getElementById('view-confirmatory-details')) {
@@ -1751,6 +1791,7 @@
             document.getElementById('input-inception').value = data.inception || 'OPD';
             document.getElementById('input-outcome').value = (data.outcome === 'Active' || !data.outcome) ? 'Alive on ART' : data.outcome;
             syncOutcomeTicks(document.getElementById('input-outcome').value);
+            updateOutcomeFieldLabels(document.getElementById('input-outcome').value);
             document.getElementById('input-inc-date').value = data.incDate || '';
             document.getElementById('input-inc-from').value = data.incFrom || '';
             document.getElementById('input-out-date').value = data.outDate || '';
@@ -1764,14 +1805,14 @@
             
             document.getElementById('input-art-by').value = data.artBy || '';
             document.getElementById('input-ipt').checked = !!data.iptChecked;
-            document.getElementById('input-ipt-start').value = data.iptStart || '';
-            document.getElementById('input-ipt-end').value = data.iptEnd || '';
+            document.getElementById('input-ipt-start').value = data.iptStartDate || data.iptStart || '';
+            document.getElementById('input-ipt-end').value = data.iptEndDate || data.iptEnd || '';
             document.getElementById('input-cpt').checked = !!data.cptChecked;
-            document.getElementById('input-cpt-start').value = data.cptStart || '';
-            document.getElementById('input-cpt-end').value = data.cptEnd || '';
+            document.getElementById('input-cpt-start').value = data.cptStartDate || data.cptStart || '';
+            document.getElementById('input-cpt-end').value = data.cptEndDate || data.cptEnd || '';
             document.getElementById('input-tb-status').value = data.tbStatus || 'No active TB';
-            document.getElementById('input-tb-start').value = data.tbStart || '';
-            document.getElementById('input-tb-end').value = data.tbEnd || '';
+            document.getElementById('input-tb-start').value = data.tbTreatmentStart || data.tbStart || '';
+            document.getElementById('input-tb-end').value = data.tbTreatmentCompleted || data.tbEnd || '';
 
             const viewOhasisLink = document.getElementById('view-ohasis-url');
             if (viewOhasisLink) {
@@ -2138,7 +2179,7 @@
                 .trim()
                 .toUpperCase();
 
-            console.log('🔥 ART DELETE V1 CLICK', normalizedUic);
+            console.log('🔥 ART DELETE V1 CLICK');
 
             if (!normalizedUic) {
                 alert('DELETE ERROR: Missing client UIC.');
@@ -2224,14 +2265,14 @@
 
             try {
                 console.log(
-                    '[ART DELETE V1] Sending archive/delete request:',
-                    normalizedUic
+                    '[ART DELETE V1] Sending archive/delete request to encrypted archive endpoint.'
                 );
 
                 const response = await secureArtFetch(
-                    `/api/art/client/${encodeURIComponent(normalizedUic)}`,
+                    '/api/art/client/archive',
                     {
-                        method: 'DELETE'
+                        method: 'POST',
+                        body: JSON.stringify({ uic: normalizedUic })
                     }
                 );
 

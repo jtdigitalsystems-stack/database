@@ -3,3 +3,4 @@ requests
 python-dotenv
 firebase-admin
 gunicorn
+cryptography>=42,<47

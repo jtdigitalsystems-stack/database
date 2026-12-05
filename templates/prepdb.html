@@ -207,6 +207,25 @@
                                     </div>
                                 </div>
 
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <section class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm min-w-0">
+                                        <div class="flex items-center gap-2 text-slate-500 font-bold uppercase tracking-wider text-[10px] mb-3">
+                                            <i data-lucide="clipboard-list" class="w-3.5 h-3.5 text-teal-600"></i> HIV T0 Test History
+                                        </div>
+                                        <div id="view-t0-history" class="space-y-2 max-h-48 overflow-y-auto text-[11px]" aria-live="polite">
+                                            <p class="text-slate-400 italic">No HIV T0 history recorded</p>
+                                        </div>
+                                    </section>
+                                    <section class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm min-w-0">
+                                        <div class="flex items-center gap-2 text-slate-500 font-bold uppercase tracking-wider text-[10px] mb-3">
+                                            <i data-lucide="activity" class="w-3.5 h-3.5 text-teal-600"></i> Creatinine Clearance History
+                                        </div>
+                                        <div id="view-creatinine-history" class="space-y-2 max-h-48 overflow-y-auto text-[11px]" aria-live="polite">
+                                            <p class="text-slate-400 italic">No creatinine history recorded</p>
+                                        </div>
+                                    </section>
+                                </div>
+
                                 <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
                                     <div class="flex items-center gap-2 text-slate-400 font-bold uppercase tracking-wider text-[11px]">
                                         <i data-lucide="stethoscope" class="w-3.5 h-3.5 text-teal-600"></i> IV. Clinical Assessment
@@ -1077,7 +1096,10 @@
 
         async function fetchClientDocument(uic, mode) {
             try {
-                const data = await securePrepFetch(`/api/prep/client/${encodeURIComponent(uic)}`);
+                const data = await securePrepFetch('/api/prep/client/lookup', {
+                    method: 'POST',
+                    body: JSON.stringify({ uic })
+                });
                 const merged = {
                     ...(data.demographics || {}),
                     ...(data.registry || {}),
@@ -1094,6 +1116,54 @@
             } catch (error) {
                 alert(error.message || 'Unable to load the PrEP client record.');
             }
+        }
+
+        function renderPrepClinicalHistory(containerId, entries, kind, fallbackEntry = null) {
+            const container = document.getElementById(containerId);
+            if (!container) return;
+            container.replaceChildren();
+
+            let history = Array.isArray(entries) ? entries.filter(item => item && typeof item === 'object') : [];
+            if (!history.length && fallbackEntry && Object.values(fallbackEntry).some(value => value !== null && value !== undefined && String(value).trim() !== '')) {
+                history = [{ ...fallbackEntry, legacy: true }];
+            }
+
+            if (!history.length) {
+                const empty = document.createElement('p');
+                empty.className = 'text-slate-400 italic';
+                empty.textContent = kind === 't0' ? 'No HIV T0 history recorded' : 'No creatinine history recorded';
+                container.appendChild(empty);
+                return;
+            }
+
+            history.slice(-50).reverse().forEach(item => {
+                const row = document.createElement('div');
+                row.className = 'rounded-md border border-slate-100 bg-slate-50 px-2.5 py-2';
+
+                const date = document.createElement('div');
+                date.className = 'font-mono font-bold text-slate-700';
+                date.textContent = String(item.date || item.testDate || 'Date not recorded');
+                row.appendChild(date);
+
+                const details = document.createElement('div');
+                details.className = 'mt-1 text-slate-600';
+                if (kind === 't0') {
+                    details.textContent = `Result: ${String(item.t0Result || item.result || 'Not recorded')}`;
+                } else {
+                    const serum = item.serumCreatinine !== undefined && item.serumCreatinine !== '' ? `${item.serumCreatinine} mg/dL` : 'Not recorded';
+                    const clearance = item.creatinineClearance !== undefined && item.creatinineClearance !== '' ? `${item.creatinineClearance} mL/min` : 'Not recorded';
+                    details.textContent = `Serum creatinine: ${serum} | Ccr: ${clearance}`;
+                }
+                row.appendChild(details);
+
+                if (item.legacy === true) {
+                    const legacy = document.createElement('div');
+                    legacy.className = 'mt-1 text-[9px] uppercase tracking-wide text-slate-400';
+                    legacy.textContent = 'Historical value';
+                    row.appendChild(legacy);
+                }
+                container.appendChild(row);
+            });
         }
 
         function showDetails(uic, data, isNewRecord = false) {
@@ -1151,6 +1221,12 @@
             if(document.getElementById('view-t0-result')) document.getElementById('view-t0-result').innerText = data.t0Result || '---';
             if(document.getElementById('view-serum-creatinine')) document.getElementById('view-serum-creatinine').innerText = data.serumCreatinine ? `${data.serumCreatinine} mg/dL` : '---';
             if(document.getElementById('view-creatinine-clearance')) document.getElementById('view-creatinine-clearance').innerText = data.creatinineClearance ? `${data.creatinineClearance} mL/min` : '---';
+            renderPrepClinicalHistory('view-t0-history', data.t0Logs, 't0', { date: data.t0Date, t0Result: data.t0Result });
+            renderPrepClinicalHistory('view-creatinine-history', data.creatinineLogs, 'creatinine', {
+                date: data.lastUpdatedAt ? String(data.lastUpdatedAt).slice(0, 10) : '',
+                serumCreatinine: data.serumCreatinine,
+                creatinineClearance: data.creatinineClearance
+            });
 
             // IV. Clinical Assessment View Binding
             if(document.getElementById('view-weight')) document.getElementById('view-weight').innerText = data.weight ? `${data.weight} kg` : '---';
@@ -1654,20 +1730,21 @@ async function deleteClientRecord(uic, clickedButton = null) {
             // -------------------------------------------------
 
             console.log(
-                '[PREP DELETE] Sending DELETE request:',
-                `/api/prep/client/${encodeURIComponent(normalizedUic)}`
+                '[PREP DELETE] Sending archive request to encrypted archive endpoint.'
             );
 
             const deleteResponse = await fetch(
-                `/api/prep/client/${encodeURIComponent(normalizedUic)}`,
+                '/api/prep/client/archive',
                 {
-                    method: 'DELETE',
+                    method: 'POST',
                     credentials: 'same-origin',
                     cache: 'no-store',
                     headers: {
                         'Accept': 'application/json',
+                        'Content-Type': 'application/json',
                         'X-CSRF-Token': csrfData.csrf_token
-                    }
+                    },
+                    body: JSON.stringify({ uic: normalizedUic })
                 }
             );
 
