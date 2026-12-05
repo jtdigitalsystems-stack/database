@@ -53,6 +53,19 @@
         </button>
     </form>
 
+    <section id="mfa-panel" class="hidden space-y-3" aria-live="polite">
+        <div>
+            <label for="mfa-code" class="text-[10px] uppercase font-bold text-slate-500 tracking-wider block mb-1">Email verification code</label>
+            <input type="text" id="mfa-code" inputmode="numeric" autocomplete="one-time-code"
+                   maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code"
+                   class="w-full bg-slate-50 border border-slate-300 rounded-lg py-3 px-4 text-center text-lg tracking-[0.4em] font-bold focus:outline-none focus:border-teal-500">
+            <p id="mfa-hint" class="text-[11px] text-slate-500 mt-2">Enter the code sent to your registered email.</p>
+        </div>
+        <button type="button" id="mfa-verify-btn" class="w-full bg-teal-600 text-white py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider">Verify code</button>
+        <button type="button" id="mfa-resend-btn" class="w-full text-teal-700 py-2 text-xs font-bold">Resend code</button>
+        <button type="button" id="mfa-back-btn" class="w-full text-slate-500 py-1 text-xs">Back to login</button>
+    </section>
+
     <div class="border-t border-slate-100 pt-4 text-center">
         <span class="text-[10px] font-bold tracking-widest text-slate-400 uppercase font-mono">For the use of LAKAN Network Only</span>
     </div>
@@ -218,37 +231,66 @@ async function ensureFacilityConnection(email) {
     return await autoDetectFacilityByEmail(email);
 }
 
-async function establishStaffSession(user) {
+async function requestStaffMfa(user) {
     if (!user) throw new Error("Firebase authentication did not return a user.");
-
     const idToken = await user.getIdToken(true);
-
     const response = await fetch("/api/staff/session", {
         method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
+        headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({
-            id_token: idToken
-        })
+        cache: "no-store",
+        body: JSON.stringify({ id_token: idToken })
     });
-
     const data = await response.json().catch(() => ({}));
-
-    if (!response.ok || !data.success) {
-        throw new Error(data.error || "Unable to establish the secure staff session.");
+    if (!response.ok || !data.success || data.mfa_required !== true) {
+        throw new Error(data.error || "Unable to start email verification.");
     }
-
     if (String(data.facility_id || "").trim() !== currentFacilityId) {
         throw new Error("Security verification failed: facility context mismatch.");
     }
-
-    localStorage.setItem("user_clearance", data.clearancePermission || "Viewer");
-    localStorage.setItem("user_position", data.positionRole || "Staff");
-
-    return data;
+    document.getElementById("login-form").classList.add("hidden");
+    document.getElementById("mfa-panel").classList.remove("hidden");
+    document.getElementById("mfa-hint").textContent =
+        `Enter the code sent to ${data.masked_email || "your registered email"}. It expires in 5 minutes.`;
+    document.getElementById("mfa-code").focus();
 }
+
+async function completeStaffMfa() {
+    const otp = document.getElementById("mfa-code").value.trim();
+    const button = document.getElementById("mfa-verify-btn");
+    if (!/^\d{6}$/.test(otp)) {
+        displayStatus("Enter the 6-digit verification code.");
+        return;
+    }
+    button.disabled = true;
+    button.textContent = "Verifying...";
+    try {
+        const response = await fetch("/api/staff/mfa/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            cache: "no-store",
+            body: JSON.stringify({ otp })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) {
+            throw new Error(data.error || "Verification failed.");
+        }
+        if (String(data.facility_id || "").trim() !== currentFacilityId) {
+            throw new Error("Security verification failed: facility context mismatch.");
+        }
+        localStorage.setItem("user_clearance", data.clearancePermission || "Viewer");
+        localStorage.setItem("user_position", data.positionRole || "Staff");
+        await signOutFirebase();
+        displayStatus("Verification successful. Redirecting...", "success");
+        window.location.replace("/landing.html");
+    } catch (error) {
+        displayStatus(error.message || "Unable to verify code.");
+        button.disabled = false;
+        button.textContent = "Verify code";
+    }
+}
+
 
 async function signOutFirebase() {
     try {
@@ -284,13 +326,11 @@ document.getElementById("login-form").addEventListener("submit", async event => 
 const userCredential = await signInWithEmailAndPassword(auth, email, password);
 const user = userCredential.user;
 
-await establishStaffSession(user);
-
-displayStatus("Authentication successful. Redirecting...", "success");
-
-setTimeout(() => {
-    window.location.href = "/landing.html";
-}, 700);
+await requestStaffMfa(user);
+displayStatus("Verification code sent. Check your registered email.", "success");
+button.disabled = false;
+button.innerHTML = '<i data-lucide="key-round" class="w-4 h-4"></i> Login';
+lucide.createIcons();
     } catch (error) {
         await signOutFirebase();
 
@@ -319,6 +359,41 @@ setTimeout(() => {
 
         displayStatus(error.message || "Failed to verify credentials.");
     }
+});
+
+document.getElementById("mfa-verify-btn").addEventListener("click", completeStaffMfa);
+
+document.getElementById("mfa-code").addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        completeStaffMfa();
+    }
+});
+
+document.getElementById("mfa-resend-btn").addEventListener("click", async () => {
+    const button = document.getElementById("mfa-resend-btn");
+    button.disabled = true;
+    try {
+        const response = await fetch("/api/staff/mfa/resend", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            cache: "no-store",
+            body: JSON.stringify({})
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) throw new Error(data.error || "Unable to resend code.");
+        displayStatus(data.message || "A new code has been sent.", "success");
+    } catch (error) {
+        displayStatus(error.message || "Unable to resend code.");
+    } finally {
+        button.disabled = false;
+    }
+});
+
+document.getElementById("mfa-back-btn").addEventListener("click", async () => {
+    await signOutFirebase();
+    window.location.reload();
 });
 
 document.getElementById("forgot-password-btn").addEventListener("click", async () => {

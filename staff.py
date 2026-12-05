@@ -36,6 +36,73 @@ from flask import (
 import firebase_admin
 from firebase_admin import credentials, firestore
 
+import smtplib
+import ssl
+from email.message import EmailMessage
+
+# =========================================================
+# EMAIL MFA CONFIGURATION
+# =========================================================
+MFA_HMAC_SECRET = os.getenv("MFA_HMAC_SECRET", "").strip()
+MFA_CHALLENGE_TTL = 300
+MFA_MAX_ATTEMPTS = 5
+MFA_RESEND_COOLDOWN = 60
+MFA_MAX_RESENDS = 3
+
+def _mfa_secret_bytes():
+    if len(MFA_HMAC_SECRET.encode("utf-8")) < 32:
+        raise RuntimeError("MFA_HMAC_SECRET must contain at least 32 bytes.")
+    return MFA_HMAC_SECRET.encode("utf-8")
+
+def _mfa_digest(challenge_id, otp):
+    message = f"staff-email-mfa:v1:{challenge_id}:{otp}".encode("utf-8")
+    return hmac.new(_mfa_secret_bytes(), message, hashlib.sha256).hexdigest()
+
+def _mfa_send_email(recipient, otp):
+    host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+    port = int(os.getenv("SMTP_PORT", "587"))
+    sender = os.getenv("SMTP_EMAIL", "").strip()
+    password = os.getenv("SMTP_APP_PASSWORD", "").strip()
+    if not all((host, sender, password)) or port not in (465, 587):
+        raise RuntimeError("Email MFA SMTP configuration is incomplete.")
+
+    message = EmailMessage()
+    message["Subject"] = "Your staff sign-in verification code"
+    message["From"] = sender
+    message["To"] = recipient
+    message.set_content(
+        f"Your staff sign-in verification code is {otp}.\n\n"
+        f"It expires in 5 minutes. Do not share this code with anyone.\n"
+        f"If you did not attempt to sign in, you may ignore this email.\n"
+    )
+
+    context = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, context=context, timeout=15) as server:
+            server.login(sender, password)
+            server.send_message(message)
+    else:
+        with smtplib.SMTP(host, port, timeout=15) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(sender, password)
+            server.send_message(message)
+
+def _mfa_request_origin_valid():
+    # Require same-origin browser requests for the login/MFA POST endpoints.
+    origin = request.headers.get("Origin", "").strip()
+    if origin:
+        expected = f"{request.scheme}://{request.host}".lower()
+        return hmac.compare_digest(origin.rstrip("/").lower(), expected.rstrip("/"))
+    referer = request.headers.get("Referer", "").strip()
+    if referer:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(referer)
+        return bool(parsed.netloc and hmac.compare_digest(parsed.netloc.lower(), request.host.lower()))
+    return False
+
+
 app = Flask(__name__)
 
 # =========================================================
@@ -82,7 +149,7 @@ def apply_global_security_headers(response):
 
 @app.after_request
 def apply_sensitive_api_cache_headers(response):
-    if request.path.startswith(("/api/art/", "/api/prep/", "/api/profile/", "/api/users", "/api/provision-user", "/api/update-user", "/api/delete-user", "/api/qr/")):
+    if request.path.startswith(("/api/staff/", "/api/art/", "/api/prep/", "/api/profile/", "/api/users", "/api/provision-user", "/api/update-user", "/api/delete-user", "/api/qr/")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -323,6 +390,7 @@ def require_staff_session():
         or not staff_email
         or not facility_id
         or not authenticated_at
+        or session.get("mfa_verified") is not True
     ):
         session.clear()
         return False
@@ -625,18 +693,21 @@ def staff_login_firebase_config():
 @app.route("/api/staff/session", methods=["POST"])
 def establish_staff_session():
     try:
+        if not _mfa_request_origin_valid():
+            return jsonify({"success": False, "error": "Invalid request origin."}), 403
         if mother_db is None:
             return jsonify({"success": False, "error": "Authentication service unavailable."}), 503
+        _mfa_secret_bytes()
 
         email, facility_id = get_pending_login()
-        if not email or not facility_id:
+        pending_nonce = str(session.get("pending_login_nonce", "")).strip()
+        if not email or not facility_id or not pending_nonce:
             session.clear()
             return jsonify({"success": False, "error": "Login session expired. Please sign in again."}), 401
 
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"success": False, "error": "Invalid authentication request."}), 400
-
         id_token = str(payload.get("id_token", "")).strip()
         if not id_token or len(id_token) > 8192:
             return jsonify({"success": False, "error": "Firebase authentication token is required."}), 401
@@ -644,23 +715,19 @@ def establish_staff_session():
         decoded_token = verify_staff_tenant_token(facility_id, id_token)
         uid = str(decoded_token.get("uid", "")).strip()
         token_email = str(decoded_token.get("email", "")).strip().lower()
-
         if not uid or not token_email or token_email != email:
             clear_pending_login()
             return jsonify({"success": False, "error": "Authenticated account does not match login request."}), 403
 
-        staff_snapshot = mother_db.collection("authorized_clinical_staff").document(email).get()
+        staff_ref = mother_db.collection("authorized_clinical_staff").document(email)
+        staff_snapshot = staff_ref.get()
         if not staff_snapshot.exists:
             clear_pending_login()
             return jsonify({"success": False, "error": "Security verification failed."}), 403
-
         staff_data = staff_snapshot.to_dict() or {}
-        stored_uid = str(staff_data.get("uid", "")).strip()
-        stored_facility = str(staff_data.get("facility_id", "")).strip()
-
         if (
-            stored_uid != uid
-            or stored_facility != facility_id
+            str(staff_data.get("uid", "")).strip() != uid
+            or str(staff_data.get("facility_id", "")).strip() != facility_id
             or staff_data.get("accountInitialized") is not True
             or staff_data.get("active", True) is False
         ):
@@ -668,41 +735,220 @@ def establish_staff_session():
             return jsonify({"success": False, "error": "Security verification failed."}), 403
 
         facility_snapshot = mother_db.collection("facilities").document(facility_id).get()
-        if not facility_snapshot.exists:
-            clear_pending_login()
-            return jsonify({"success": False, "error": "Security verification failed."}), 403
-
-        facility_data = facility_snapshot.to_dict() or {}
-        if facility_data.get("active") is False:
+        if not facility_snapshot.exists or (facility_snapshot.to_dict() or {}).get("active") is False:
             clear_pending_login()
             return jsonify({"success": False, "error": "Facility authentication is unavailable."}), 403
+
+        otp = f"{secrets.randbelow(1_000_000):06d}"
+        challenge_id = secrets.token_urlsafe(32)
+        now = int(time.time())
+        challenge = {
+            "uid": uid,
+            "email": token_email,
+            "facility_id": facility_id,
+            "pending_nonce_hash": hashlib.sha256(pending_nonce.encode("utf-8")).hexdigest(),
+            "otp_digest": _mfa_digest(challenge_id, otp),
+            "created_at": now,
+            "expires_at": now + MFA_CHALLENGE_TTL,
+            "attempts": 0,
+            "resends": 0,
+            "last_sent_at": now,
+            "status": "pending",
+        }
+        challenge_ref = mother_db.collection("staff_mfa_challenges").document(challenge_id)
+        challenge_ref.set(challenge)
+
+        try:
+            _mfa_send_email(token_email, otp)
+        except Exception:
+            challenge_ref.update({"status": "delivery_failed"})
+            app.logger.exception("Staff MFA email delivery failed")
+            return jsonify({"success": False, "error": "Unable to send verification email. Please try again later."}), 503
+
+        session["pending_mfa_challenge_id"] = challenge_id
+        session["pending_mfa_uid"] = uid
+        session["pending_mfa_email"] = token_email
+        session["pending_mfa_facility_id"] = facility_id
+        session["pending_mfa_nonce_hash"] = challenge["pending_nonce_hash"]
+        session.modified = True
+
+        return jsonify({
+            "success": True,
+            "mfa_required": True,
+            "masked_email": token_email[:2] + "***" + token_email[token_email.find("@"):] if "@" in token_email else "***",
+            "expires_in": MFA_CHALLENGE_TTL,
+            "facility_id": facility_id,
+        }), 200
+    except Exception:
+        app.logger.exception("Staff MFA challenge creation failed")
+        return jsonify({"success": False, "error": "Unable to start staff verification. Please sign in again."}), 403
+
+
+@app.route("/api/staff/mfa/verify", methods=["POST"])
+def verify_staff_mfa():
+    try:
+        if not _mfa_request_origin_valid():
+            return jsonify({"success": False, "error": "Invalid request origin."}), 403
+        if mother_db is None:
+            return jsonify({"success": False, "error": "Authentication service unavailable."}), 503
+        _mfa_secret_bytes()
+
+        payload = request.get_json(silent=True)
+        otp = str((payload or {}).get("otp", "")).strip() if isinstance(payload, dict) else ""
+        if not re.fullmatch(r"\d{6}", otp):
+            return jsonify({"success": False, "error": "Enter the 6-digit verification code."}), 400
+
+        challenge_id = str(session.get("pending_mfa_challenge_id", "")).strip()
+        uid = str(session.get("pending_mfa_uid", "")).strip()
+        email = str(session.get("pending_mfa_email", "")).strip().lower()
+        facility_id = str(session.get("pending_mfa_facility_id", "")).strip()
+        nonce_hash = str(session.get("pending_mfa_nonce_hash", "")).strip()
+        pending_nonce = str(session.get("pending_login_nonce", "")).strip()
+        if not all((challenge_id, uid, email, facility_id, nonce_hash, pending_nonce)):
+            return jsonify({"success": False, "error": "Verification session expired. Sign in again."}), 401
+        if not hmac.compare_digest(nonce_hash, hashlib.sha256(pending_nonce.encode("utf-8")).hexdigest()):
+            session.clear()
+            return jsonify({"success": False, "error": "Verification session is invalid. Sign in again."}), 401
+
+        challenge_ref = mother_db.collection("staff_mfa_challenges").document(challenge_id)
+        transaction = mother_db.transaction()
+
+        @firestore.transactional
+        def consume_challenge(txn):
+            snap = challenge_ref.get(transaction=txn)
+            if not snap.exists:
+                return "invalid", None
+            data = snap.to_dict() or {}
+            now = int(time.time())
+            if data.get("status") != "pending" or int(data.get("expires_at", 0)) < now:
+                return "expired", None
+            if (
+                data.get("uid") != uid or data.get("email") != email
+                or data.get("facility_id") != facility_id
+                or data.get("pending_nonce_hash") != nonce_hash
+            ):
+                return "invalid", None
+            attempts = int(data.get("attempts", 0))
+            if attempts >= MFA_MAX_ATTEMPTS:
+                txn.update(challenge_ref, {"status": "locked"})
+                return "locked", None
+            expected = str(data.get("otp_digest", ""))
+            supplied = _mfa_digest(challenge_id, otp)
+            if not hmac.compare_digest(expected, supplied):
+                attempts += 1
+                txn.update(challenge_ref, {
+                    "attempts": attempts,
+                    "status": "locked" if attempts >= MFA_MAX_ATTEMPTS else "pending",
+                })
+                return ("locked" if attempts >= MFA_MAX_ATTEMPTS else "wrong"), None
+            txn.update(challenge_ref, {"status": "consumed", "consumed_at": now})
+            return "ok", data
+
+        result, challenge_data = consume_challenge(transaction)
+        if result != "ok":
+            app.logger.warning("Staff MFA verification rejected: outcome=%s email_hash=%s", result,
+                               hashlib.sha256(email.encode("utf-8")).hexdigest()[:16])
+            messages = {
+                "wrong": "Incorrect verification code. Try again.",
+                "locked": "Too many incorrect attempts. Sign in again.",
+                "expired": "Verification code expired. Sign in again.",
+            }
+            return jsonify({"success": False, "error": messages.get(result, "Verification failed. Sign in again.")}), 401
+
+        staff_snapshot = mother_db.collection("authorized_clinical_staff").document(email).get()
+        facility_snapshot = mother_db.collection("facilities").document(facility_id).get()
+        if not staff_snapshot.exists or not facility_snapshot.exists:
+            session.clear()
+            return jsonify({"success": False, "error": "Staff authorization could not be revalidated."}), 403
+        staff_data = staff_snapshot.to_dict() or {}
+        facility_data = facility_snapshot.to_dict() or {}
+        if (
+            str(staff_data.get("uid", "")).strip() != uid
+            or str(staff_data.get("facility_id", "")).strip() != facility_id
+            or staff_data.get("accountInitialized") is not True
+            or staff_data.get("active", True) is False
+            or facility_data.get("active") is False
+        ):
+            session.clear()
+            return jsonify({"success": False, "error": "Staff authorization could not be revalidated."}), 403
 
         clearance = str(staff_data.get("clearancePermission", "Viewer")).strip()
         position = str(staff_data.get("positionRole", "Staff")).strip()
         name = str(staff_data.get("lastNameFirstName", staff_data.get("name", email))).strip() or email
-
         session.clear()
         session["staff_uid"] = uid
-        session["staff_email"] = token_email
+        session["staff_email"] = email
         session["facility_id"] = facility_id
         session["staff_clearance"] = clearance
         session["staff_position"] = position
         session["staff_name"] = name
         session["authenticated_at"] = int(time.time())
         session["last_activity_at"] = int(time.time())
+        session["mfa_verified"] = True
         session.modified = True
 
         return jsonify({
             "success": True,
             "facility_id": facility_id,
             "clearancePermission": clearance,
-            "positionRole": position
+            "positionRole": position,
         }), 200
+    except Exception:
+        app.logger.exception("Staff MFA verification failed")
+        return jsonify({"success": False, "error": "Unable to verify sign-in. Please try again."}), 503
 
-    except Exception as error:
-        print("Staff session establishment failed:", repr(error))
-        session.clear()
-        return jsonify({"success": False, "error": "Unable to establish authenticated staff session."}), 403
+
+@app.route("/api/staff/mfa/resend", methods=["POST"])
+def resend_staff_mfa():
+    try:
+        if not _mfa_request_origin_valid():
+            return jsonify({"success": False, "error": "Invalid request origin."}), 403
+        if mother_db is None:
+            return jsonify({"success": False, "error": "Authentication service unavailable."}), 503
+        _mfa_secret_bytes()
+        challenge_id = str(session.get("pending_mfa_challenge_id", "")).strip()
+        email = str(session.get("pending_mfa_email", "")).strip().lower()
+        uid = str(session.get("pending_mfa_uid", "")).strip()
+        facility_id = str(session.get("pending_mfa_facility_id", "")).strip()
+        nonce_hash = str(session.get("pending_mfa_nonce_hash", "")).strip()
+        if not all((challenge_id, email, uid, facility_id, nonce_hash)):
+            return jsonify({"success": False, "error": "Verification session expired. Sign in again."}), 401
+
+        ref = mother_db.collection("staff_mfa_challenges").document(challenge_id)
+        snap = ref.get()
+        if not snap.exists:
+            return jsonify({"success": False, "error": "Verification session expired. Sign in again."}), 401
+        data = snap.to_dict() or {}
+        now = int(time.time())
+        if (
+            data.get("status") != "pending" or int(data.get("expires_at", 0)) < now
+            or data.get("uid") != uid or data.get("email") != email
+            or data.get("facility_id") != facility_id or data.get("pending_nonce_hash") != nonce_hash
+        ):
+            return jsonify({"success": False, "error": "Verification session expired. Sign in again."}), 401
+        if int(data.get("resends", 0)) >= MFA_MAX_RESENDS:
+            return jsonify({"success": False, "error": "Resend limit reached. Sign in again."}), 429
+        if now - int(data.get("last_sent_at", 0)) < MFA_RESEND_COOLDOWN:
+            return jsonify({"success": False, "error": "Please wait before requesting another code."}), 429
+
+        otp = f"{secrets.randbelow(1_000_000):06d}"
+        ref.update({
+            "otp_digest": _mfa_digest(challenge_id, otp),
+            "expires_at": now + MFA_CHALLENGE_TTL,
+            "last_sent_at": now,
+            "resends": firestore.Increment(1),
+            "attempts": 0,
+        })
+        try:
+            _mfa_send_email(email, otp)
+        except Exception:
+            app.logger.exception("Staff MFA resend email delivery failed")
+            return jsonify({"success": False, "error": "Unable to resend verification email. Please try again later."}), 503
+        return jsonify({"success": True, "message": "A new verification code has been sent."}), 200
+    except Exception:
+        app.logger.exception("Staff MFA resend failed")
+        return jsonify({"success": False, "error": "Unable to resend verification code."}), 503
+
 
 @app.route("/api/staff/me", methods=["GET"])
 def staff_me():
@@ -4301,7 +4547,6 @@ def qr_identity_lookup(cipher):
 # =========================================================
 # END SHARED CLIENT IDENTITY / QR CIPHER ENGINE
 # =========================================================
-
 
 # =========================================================
 # RUN
