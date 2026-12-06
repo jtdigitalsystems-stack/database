@@ -36,10 +36,6 @@ from flask import (
 import firebase_admin
 from firebase_admin import credentials, firestore
 
-import smtplib
-import ssl
-from email.message import EmailMessage
-
 # =========================================================
 # EMAIL MFA CONFIGURATION
 # =========================================================
@@ -59,48 +55,93 @@ def _mfa_digest(challenge_id, otp):
     return hmac.new(_mfa_secret_bytes(), message, hashlib.sha256).hexdigest()
 
 def _mfa_send_email(recipient, otp):
-    host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
-    port = int(os.getenv("SMTP_PORT", "587"))
-    sender = os.getenv("SMTP_EMAIL", "").strip()
-    password = os.getenv("SMTP_APP_PASSWORD", "").strip()
-    if not all((host, sender, password)) or port not in (465, 587):
-        raise RuntimeError("Email MFA SMTP configuration is incomplete.")
+    """
+    Deliver an MFA code through Resend's HTTPS API.
+    The API key is read only from the server environment and is never logged.
+    """
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    sender = os.getenv("RESEND_FROM", "").strip()
+    reply_to = os.getenv("RESEND_REPLY_TO", "").strip()
 
-    message = EmailMessage()
-    message["Subject"] = "Your staff sign-in verification code"
-    message["From"] = sender
-    message["To"] = recipient
-    message.set_content(
+    if not api_key or not sender:
+        raise RuntimeError("Resend email configuration is incomplete.")
+    if not re.fullmatch(r"\d{6}", str(otp)):
+        raise RuntimeError("Refusing to send an invalid MFA code.")
+    if not recipient or len(str(recipient)) > 254:
+        raise RuntimeError("Invalid MFA recipient address.")
+
+    text_body = (
         f"Your staff sign-in verification code is {otp}.\n\n"
-        f"It expires in 5 minutes. Do not share this code with anyone.\n"
-        f"If you did not attempt to sign in, you may ignore this email.\n"
+        "It expires in 5 minutes. Do not share this code with anyone.\n"
+        "If you did not attempt to sign in, you may ignore this email.\n"
+    )
+    html_body = (
+        "<p>Your staff sign-in verification code is "
+        f"<strong>{otp}</strong>.</p>"
+        "<p>It expires in 5 minutes. Do not share this code with anyone.</p>"
+        "<p>If you did not attempt to sign in, you may ignore this email.</p>"
     )
 
-    context = ssl.create_default_context()
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, context=context, timeout=15) as server:
-            server.login(sender, password)
-            server.send_message(message)
-    else:
-        with smtplib.SMTP(host, port, timeout=15) as server:
-            server.ehlo()
-            server.starttls(context=context)
-            server.ehlo()
-            server.login(sender, password)
-            server.send_message(message)
+    payload = {
+        "from": sender,
+        "to": [str(recipient)],
+        "subject": "Your staff sign-in verification code",
+        "text": text_body,
+        "html": html_body,
+    }
+    if reply_to:
+        payload["reply_to"] = [reply_to]
+
+    try:
+        response = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json=payload,
+            timeout=(5, 15),
+            allow_redirects=False,
+        )
+    except requests.RequestException as exc:
+        # Do not log request headers, API key, OTP, or recipient.
+        raise RuntimeError("Unable to reach the Resend email API.") from exc
+
+    if response.status_code < 200 or response.status_code >= 300:
+        # Avoid exposing provider response details or secrets to application logs.
+        raise RuntimeError(f"Resend rejected the email request (HTTP {response.status_code}).")
+
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Resend returned an invalid response.") from exc
+
+    if not isinstance(result, dict) or not result.get("id"):
+        raise RuntimeError("Resend did not confirm email acceptance.")
+
 
 def _mfa_request_origin_valid():
-    # Require same-origin browser requests for the login/MFA POST endpoints.
-    origin = request.headers.get("Origin", "").strip()
-    if origin:
-        expected = f"{request.scheme}://{request.host}".lower()
-        return hmac.compare_digest(origin.rstrip("/").lower(), expected.rstrip("/"))
-    referer = request.headers.get("Referer", "").strip()
-    if referer:
-        from urllib.parse import urlsplit
-        parsed = urlsplit(referer)
-        return bool(parsed.netloc and hmac.compare_digest(parsed.netloc.lower(), request.host.lower()))
-    return False
+    # Compare the browser-supplied origin to the configured host without
+    # relying on Flask's request.scheme behind Render's HTTPS reverse proxy.
+    from urllib.parse import urlsplit
+
+    origin_value = request.headers.get("Origin", "").strip()
+    if origin_value:
+        parsed = urlsplit(origin_value)
+    else:
+        referer_value = request.headers.get("Referer", "").strip()
+        if not referer_value:
+            return False
+        parsed = urlsplit(referer_value)
+
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    if not hmac.compare_digest(parsed.netloc.lower(), request.host.lower()):
+        return False
+    if os.getenv("RENDER") and parsed.scheme.lower() != "https":
+        return False
+    return parsed.scheme.lower() in ("http", "https")
 
 
 app = Flask(__name__)
