@@ -1149,11 +1149,10 @@ def get_staff_profile():
         uid = str(context["uid"]).strip()
         facility_id = str(context["facility_id"]).strip()
 
-        # Revalidate the authoritative Mother DB staff record.
-        mother_ref = mother_db.collection(
-            "authorized_clinical_staff"
-        ).document(email)
-
+        mother_ref = (
+            mother_db.collection("authorized_clinical_staff")
+            .document(email)
+        )
         mother_snap = mother_ref.get()
 
         if not mother_snap.exists:
@@ -1175,13 +1174,14 @@ def get_staff_profile():
                 "error": "Staff authorization could not be verified."
             }), 403
 
-        # Read only this staff member's profile from the assigned tenant.
         tenant_app = get_facility_admin_sdk(facility_id)
         tenant_db = firestore.client(app=tenant_app)
 
-        tenant_snap = tenant_db.collection(
-            "authorized_clinical_staff"
-        ).document(email).get()
+        tenant_snap = (
+            tenant_db.collection("authorized_clinical_staff")
+            .document(email)
+            .get()
+        )
 
         tenant_data = tenant_snap.to_dict() or {}
 
@@ -1198,20 +1198,15 @@ def get_staff_profile():
         response = jsonify({
             "success": True,
             "profile": {
-                "name": str(
-                    mother_data.get("lastNameFirstName", "")
-                ),
+                "name": str(mother_data.get("lastNameFirstName", "")),
                 "bday": str(tenant_data.get("bday", "")),
                 "email": email,
-                "position": str(
-                    mother_data.get("positionRole", "")
-                ),
-                "clearance": str(
-                    mother_data.get("clearancePermission", "")
-                ),
+                "position": str(mother_data.get("positionRole", "")),
+                "clearance": str(mother_data.get("clearancePermission", "")),
                 "facility_id": facility_id
             }
         })
+
         response.headers["Cache-Control"] = "no-store"
         return response, 200
 
@@ -1246,8 +1241,6 @@ def update_staff_profile():
 
     payload = request.get_json(silent=True)
 
-    # Strict allowlist: reject role, position, email, UID,
-    # facility ID, clearance, and every other extra field.
     if (
         not isinstance(payload, dict)
         or set(payload.keys()) != {"name", "bday"}
@@ -1312,7 +1305,6 @@ def update_staff_profile():
 
         staff_data = staff_snapshot.to_dict() or {}
 
-        # Revalidate staff identity and facility ownership.
         if (
             str(staff_data.get("uid", "")).strip() != context["uid"]
             or str(staff_data.get("facility_id", "")).strip()
@@ -1331,7 +1323,7 @@ def update_staff_profile():
             "bday": bday
         }
 
-        # Resolve tenant exclusively from the authenticated session.
+        # Resolve tenant from authenticated session only.
         tenant_app = get_facility_admin_sdk(context["facility_id"])
         tenant_db = firestore.client(app=tenant_app)
 
@@ -1342,6 +1334,19 @@ def update_staff_profile():
 
         tenant_snapshot = tenant_ref.get()
         tenant_data = tenant_snapshot.to_dict() or {}
+
+        # Verify tenant identity before allowing any update.
+        if (
+            not tenant_snapshot.exists
+            or str(tenant_data.get("uid", "")).strip() != context["uid"]
+            or str(tenant_data.get("facility_id", "")).strip()
+            != context["facility_id"]
+        ):
+            session.clear()
+            return jsonify({
+                "success": False,
+                "error": "Tenant staff authorization could not be verified."
+            }), 403
 
         old_tenant_values = {
             "lastNameFirstName": tenant_data.get(
@@ -1354,13 +1359,10 @@ def update_staff_profile():
             )
         }
 
-        # Update tenant first.
         tenant_ref.set(update_data, merge=True)
 
         try:
-            # Update Mother DB and record audit event together.
             batch = mother_db.batch()
-
             batch.set(staff_ref, update_data, merge=True)
 
             audit_ref = mother_db.collection(
@@ -1379,7 +1381,6 @@ def update_staff_profile():
             batch.commit()
 
         except Exception:
-            # Attempt rollback if Mother DB update fails.
             try:
                 tenant_ref.set(old_tenant_values, merge=True)
             except Exception:
@@ -1399,7 +1400,6 @@ def update_staff_profile():
 
     except Exception:
         app.logger.exception("Staff self-service profile update failed")
-
         return jsonify({
             "success": False,
             "error": "Unable to update profile."
