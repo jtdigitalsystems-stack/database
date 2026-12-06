@@ -1137,145 +1137,97 @@ def firebase_config():
         }), 503
 
 
-@app.route("/api/facility/profile", methods=["POST"])
-def update_facility_profile():
-
-    context, error = get_facility_user_admin_context()
+@app.route("/api/profile", methods=["GET"])
+def get_staff_profile():
+    """Return the authenticated staff member's own profile."""
+    context, error = get_art_staff_context()
     if error:
         return error
 
-    if not verify_art_csrf_token():
-        return jsonify({
-            "success": False,
-            "error": "CSRF validation failed."
-        }), 403
-
-    payload = request.get_json(silent=True)
-
-    if not isinstance(payload, dict):
-        return jsonify({
-            "success": False,
-            "error": "Invalid request."
-        }), 400
-
-    allowed = {
-        "facility_name",
-        "email",
-        "contact_number",
-        "address"
-    }
-
-    if set(payload.keys()) != allowed:
-        return jsonify({
-            "success": False,
-            "error": "Invalid facility fields."
-        }), 400
-
-    values = {
-        key: str(payload.get(key) or "").strip()
-        for key in allowed
-    }
-
-    if not values["facility_name"] or len(values["facility_name"]) > 160:
-        return jsonify({
-            "success": False,
-            "error": "Invalid facility name."
-        }), 400
-
-    if len(values["email"]) > 254 or (
-        values["email"] and not valid_email(values["email"])
-    ):
-        return jsonify({
-            "success": False,
-            "error": "Invalid facility email."
-        }), 400
-
-    if len(values["contact_number"]) > 30 or (
-        values["contact_number"]
-        and not re.fullmatch(
-            r"[0-9+() .-]{7,30}",
-            values["contact_number"]
-        )
-    ):
-        return jsonify({
-            "success": False,
-            "error": "Invalid contact number."
-        }), 400
-
-    if len(values["address"]) > 500:
-        return jsonify({
-            "success": False,
-            "error": "Address is too long."
-        }), 400
-
     try:
-        facility_ref = (
-            mother_db.collection("facilities")
-            .document(context["facility_id"])
-        )
+        email = str(context["email"]).strip().lower()
+        uid = str(context["uid"]).strip()
+        facility_id = str(context["facility_id"]).strip()
 
-        snapshot = facility_ref.get()
+        # Revalidate the authoritative Mother DB staff record.
+        mother_ref = mother_db.collection(
+            "authorized_clinical_staff"
+        ).document(email)
 
-        if not snapshot.exists:
+        mother_snap = mother_ref.get()
+
+        if not mother_snap.exists:
             return jsonify({
                 "success": False,
-                "error": "Facility not found."
+                "error": "Staff profile not found."
             }), 404
 
-        existing = snapshot.to_dict() or {}
+        mother_data = mother_snap.to_dict() or {}
 
-        if existing.get("active") is False:
+        if (
+            str(mother_data.get("uid", "")).strip() != uid
+            or str(mother_data.get("facility_id", "")).strip() != facility_id
+            or mother_data.get("accountInitialized") is not True
+            or mother_data.get("active", True) is False
+        ):
             return jsonify({
                 "success": False,
-                "error": "Inactive facility cannot be edited."
+                "error": "Staff authorization could not be verified."
             }), 403
 
-        audit_ref = (
-            mother_db.collection("facility_audit_logs")
-            .document()
-        )
+        # Read only this staff member's profile from the assigned tenant.
+        tenant_app = get_facility_admin_sdk(facility_id)
+        tenant_db = firestore.client(app=tenant_app)
 
-        batch = mother_db.batch()
+        tenant_snap = tenant_db.collection(
+            "authorized_clinical_staff"
+        ).document(email).get()
 
-        batch.update(facility_ref, {
-            "facility_name": values["facility_name"],
-            "email": values["email"],
-            "contact_number": values["contact_number"],
-            "address": values["address"],
-            "updated_at": firestore.SERVER_TIMESTAMP,
-            "updated_by_uid": context["uid"]
-        })
+        tenant_data = tenant_snap.to_dict() or {}
 
-        batch.set(audit_ref, {
-            "facility_id": context["facility_id"],
-            "action": "FACILITY_PROFILE_UPDATE",
-            "actor_uid": context["uid"],
-            "actor_email": context["email"],
-            "actor_clearance": context["clearance"],
-            "timestamp": firestore.SERVER_TIMESTAMP,
-            "changed_fields": sorted(values.keys())
-        })
+        if (
+            not tenant_snap.exists
+            or str(tenant_data.get("uid", "")).strip() != uid
+            or str(tenant_data.get("facility_id", "")).strip() != facility_id
+        ):
+            return jsonify({
+                "success": False,
+                "error": "Tenant staff profile could not be verified."
+            }), 403
 
-        batch.commit()
-
-        return jsonify({
+        response = jsonify({
             "success": True,
-            "message": "Facility information updated successfully."
-        }), 200
+            "profile": {
+                "name": str(
+                    mother_data.get("lastNameFirstName", "")
+                ),
+                "bday": str(tenant_data.get("bday", "")),
+                "email": email,
+                "position": str(
+                    mother_data.get("positionRole", "")
+                ),
+                "clearance": str(
+                    mother_data.get("clearancePermission", "")
+                ),
+                "facility_id": facility_id
+            }
+        })
+        response.headers["Cache-Control"] = "no-store"
+        return response, 200
 
     except Exception:
-        app.logger.exception("Facility profile update failed.")
+        app.logger.exception("Staff profile retrieval failed.")
         return jsonify({
             "success": False,
-            "error": "Unable to update facility information."
+            "error": "Unable to load staff profile."
         }), 503
-
-
 # =========================================================
 # FACILITY STAFF USER MANAGEMENT
 # =========================================================
 
 FACILITY_USER_CLEARANCES = {"Viewer", "Editor", "Admin"}
+
+
 
 
 @app.route("/api/profile/update", methods=["POST"])
