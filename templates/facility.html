@@ -244,8 +244,9 @@
         async function initFacilityWorkspace() {
             try {
                 // 1. Fetch Active Facility Context from Flask Session
-                const res = await fetch('/api/firebase-config');
-                const configData = await res.json();
+                const res = await fetch('/api/firebase-config', { credentials: 'same-origin', cache: 'no-store' });
+                const configData = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(configData.error || `Unable to load facility context (HTTP ${res.status}).`);
 
                 currentFacilityId = configData.facility_id || 'master';
                 
@@ -264,50 +265,113 @@
         }
 
         async function loadFacilityUsersList() {
+            const tbody = document.getElementById('users-table-body');
+            const countBadge = document.getElementById('user-count-badge');
+            if (!tbody) return;
+
             try {
-                const res = await fetch(`/api/users?facility_id=${currentFacilityId}`);
-                const data = await res.json();
+                const res = await fetch('/api/users', {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store'
+                });
+                const data = await res.json().catch(() => ({}));
 
-                if (!data.success) return;
-                cachedUsers = data.users || [];
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || `Unable to load staff list (HTTP ${res.status}).`);
+                }
 
-                const tbody = document.getElementById('users-table-body');
-                const countBadge = document.getElementById('user-count-badge');
-                
-                if (countBadge) countBadge.innerText = `Users: ${cachedUsers.length}`;
-                tbody.innerHTML = '';
+                cachedUsers = Array.isArray(data.users) ? data.users : [];
+                if (countBadge) countBadge.textContent = `Users: ${cachedUsers.length}`;
+                tbody.replaceChildren();
 
                 if (cachedUsers.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="4" class="p-4 text-center text-slate-400 italic">No registered staff accounts found for this facility.</td></tr>`;
+                    const row = document.createElement('tr');
+                    const cell = document.createElement('td');
+                    cell.colSpan = 4;
+                    cell.className = 'p-4 text-center text-slate-400 italic';
+                    cell.textContent = 'No registered staff accounts found for this facility.';
+                    row.appendChild(cell);
+                    tbody.appendChild(row);
                     return;
                 }
 
-                cachedUsers.forEach(u => {
+                cachedUsers.forEach(user => {
+                    const u = user || {};
                     const tr = document.createElement('tr');
-                    tr.className = "hover:bg-slate-50 transition";
-                    tr.innerHTML = `
-                        <td class="py-2.5 px-3">
-                            <div class="font-bold text-slate-800 text-xs">${u.lastNameFirstName || 'Unnamed Staff'}</div>
-                            <div class="text-[10px] text-slate-400 font-mono">${u.email}</div>
-                        </td>
-                        <td class="py-2.5 px-3 font-medium text-slate-600 text-[11px]">${u.positionRole || 'Staff'}</td>
-                        <td class="py-2.5 px-3">
-                            <span class="text-[10px] font-bold px-2 py-0.5 rounded uppercase ${u.clearancePermission === 'Admin' || u.clearancePermission === 'SuperAdmin' ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-slate-100 text-slate-600'}">
-                                ${u.clearancePermission || 'Viewer'}
-                            </span>
-                        </td>
-                        <td class="py-2.5 px-3 text-center space-x-1">
-                            <button type="button" onclick="editUserAccount('${u.uid}')" class="text-[10px] bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded font-bold text-slate-700">Edit</button>
-                            <button type="button" onclick="deleteUserAccount('${u.uid}', '${u.email}')" class="text-[10px] bg-rose-50 hover:bg-rose-100 px-2 py-1 rounded font-bold text-rose-600">Del</button>
-                        </td>
-                    `;
+                    tr.className = 'hover:bg-slate-50 transition';
+
+                    const identityCell = document.createElement('td');
+                    identityCell.className = 'py-2.5 px-3';
+                    const name = document.createElement('div');
+                    name.className = 'font-bold text-slate-800 text-xs';
+                    name.textContent = u.lastNameFirstName || 'Unnamed Staff';
+                    const email = document.createElement('div');
+                    email.className = 'text-[10px] text-slate-400 font-mono';
+                    email.textContent = u.email || '';
+                    identityCell.append(name, email);
+
+                    const roleCell = document.createElement('td');
+                    roleCell.className = 'py-2.5 px-3 font-medium text-slate-600 text-[11px]';
+                    roleCell.textContent = u.positionRole || 'Staff';
+
+                    const clearanceCell = document.createElement('td');
+                    clearanceCell.className = 'py-2.5 px-3';
+                    const clearance = document.createElement('span');
+                    const permission = String(u.clearancePermission || 'Viewer');
+                    clearance.className = 'text-[10px] font-bold px-2 py-0.5 rounded uppercase ' +
+                        (permission === 'Admin' || permission === 'SuperAdmin'
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            : 'bg-slate-100 text-slate-600');
+                    clearance.textContent = permission;
+                    clearanceCell.appendChild(clearance);
+
+                    const actionsCell = document.createElement('td');
+                    actionsCell.className = 'py-2.5 px-3 text-center space-x-1';
+                    const editButton = document.createElement('button');
+                    editButton.type = 'button';
+                    editButton.className = 'text-[10px] bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded font-bold text-slate-700';
+                    editButton.textContent = 'Edit';
+                    editButton.addEventListener('click', () => editUserAccount(String(u.uid || '')));
+
+                    const deleteButton = document.createElement('button');
+                    deleteButton.type = 'button';
+                    deleteButton.className = 'text-[10px] bg-rose-50 hover:bg-rose-100 px-2 py-1 rounded font-bold text-rose-600';
+                    deleteButton.textContent = 'Del';
+                    deleteButton.addEventListener('click', () => deleteUserAccount(String(u.uid || ''), String(u.email || '')));
+                    actionsCell.append(editButton, deleteButton);
+
+                    tr.append(identityCell, roleCell, clearanceCell, actionsCell);
                     tbody.appendChild(tr);
                 });
-                
+
                 if (window.lucide) lucide.createIcons();
             } catch (err) {
-                console.error("Error loading staff users list:", err);
+                console.error('Error loading staff users list:', err);
+                tbody.replaceChildren();
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 4;
+                cell.className = 'p-4 text-center text-rose-600';
+                cell.textContent = err.message || 'Unable to load staff directory.';
+                row.appendChild(cell);
+                tbody.appendChild(row);
             }
+        }
+
+        async function getStaffAdminCsrfToken() {
+            const response = await fetch('/api/staff-admin/csrf-token', {
+                method: 'GET',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { 'Accept': 'application/json' }
+            });
+            const data = await response.json().catch(() => ({}));
+
+            if (!response.ok || !data.success || !data.csrf_token) {
+                throw new Error(data.error || `Unable to obtain CSRF token (HTTP ${response.status}). Please refresh and try again.`);
+            }
+            return data.csrf_token;
         }
 
         function clearUserForm() {
@@ -392,9 +456,15 @@
                     if (window.lucide) lucide.createIcons();
                 }
 
+                const csrfToken = await getStaffAdminCsrfToken();
                 const res = await fetch(endpoint, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrfToken,
+                        'Accept': 'application/json'
+                    },
                     body: JSON.stringify(payload)
                 });
 
@@ -503,9 +573,15 @@
             if (window.lucide) lucide.createIcons();
 
             try {
+                const csrfToken = await getStaffAdminCsrfToken();
                 const res = await fetch('/api/delete-user', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrfToken,
+                        'Accept': 'application/json'
+                    },
                     body: JSON.stringify({
                         uid: uid,
                         email: email,
