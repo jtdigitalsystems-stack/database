@@ -607,10 +607,50 @@ def reports_page():
     return render_template("reports.html")
 
 
+
 @app.route("/profile", methods=["GET"])
 @staff_required
 def profile_page():
-    return render_template("profile.html")
+    facility_id = str(session.get("facility_id", "")).strip()
+
+    if not facility_id or facility_id.lower() == "master":
+        session.clear()
+        return redirect(url_for("login_page"))
+
+    if mother_db is None:
+        return "Facility database is temporarily unavailable.", 503
+
+    try:
+        facility_snapshot = (
+            mother_db.collection("facilities")
+            .document(facility_id)
+            .get()
+        )
+
+        if not facility_snapshot.exists:
+            session.clear()
+            return redirect(url_for("login_page"))
+
+        facility_data = facility_snapshot.to_dict() or {}
+
+        if facility_data.get("active") is False:
+            session.clear()
+            return redirect(url_for("login_page"))
+
+        firebase_config = facility_data.get("firebase_config", {})
+
+        if not isinstance(firebase_config, dict):
+            return "Invalid Firebase configuration.", 503
+
+        return render_template(
+            "profile.html",
+            firebase_config=firebase_config
+        )
+
+    except Exception:
+        app.logger.exception("Unable to load profile page configuration")
+        return "Unable to load profile page. Please try again.", 503
+
 
 
 @app.route("/resources", methods=["GET"])
