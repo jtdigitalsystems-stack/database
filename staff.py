@@ -4,6 +4,7 @@ import secrets
 import time
 import hmac
 import hashlib
+import ipaddress
 import re
 import io
 import csv
@@ -176,6 +177,79 @@ app.config.update(
 )
 
 PENDING_LOGIN_TTL = 300
+
+# =========================================================
+# DISTRIBUTED AUTHENTICATION RATE LIMITING
+# =========================================================
+# Firestore is used as the shared counter store so limits remain effective
+# across Gunicorn workers and Render instances. No raw IP addresses are stored.
+RATE_LIMIT_HMAC_SECRET = os.getenv("RATE_LIMIT_HMAC_SECRET", "").strip()
+RATE_LIMIT_COLLECTION = "staff_auth_rate_limits"
+
+def _rate_limit_secret_bytes():
+    secret = RATE_LIMIT_HMAC_SECRET.encode("utf-8")
+    if len(secret) < 32:
+        raise RuntimeError("RATE_LIMIT_HMAC_SECRET must contain at least 32 bytes.")
+    return secret
+
+def _rate_limit_client_ip():
+    # Render traffic is fronted by Cloudflare. Use its single-address header,
+    # not X-Forwarded-For (which can contain caller-supplied values).
+    raw_ip = request.headers.get("CF-Connecting-IP", "").strip() if os.getenv("RENDER") else (request.remote_addr or "").strip()
+    try:
+        return str(ipaddress.ip_address(raw_ip))
+    except ValueError as exc:
+        raise RuntimeError("Unable to establish a trusted client IP address.") from exc
+
+def _rate_limit_bucket_id(route_key, client_ip, window_start):
+    message = f"staff-auth-rate-limit:v1:{route_key}:{client_ip}:{window_start}".encode("utf-8")
+    return hmac.new(_rate_limit_secret_bytes(), message, hashlib.sha256).hexdigest()
+
+def _consume_rate_limit(route_key, limit, window_seconds):
+    if mother_db is None:
+        raise RuntimeError("Rate-limit datastore is unavailable.")
+    client_ip = _rate_limit_client_ip()
+    now = int(time.time())
+    window_start = (now // window_seconds) * window_seconds
+    bucket_id = _rate_limit_bucket_id(route_key, client_ip, window_start)
+    ref = mother_db.collection(RATE_LIMIT_COLLECTION).document(bucket_id)
+    transaction = mother_db.transaction()
+
+    @firestore.transactional
+    def increment_bucket(txn):
+        snapshot = ref.get(transaction=txn)
+        data = snapshot.to_dict() or {} if snapshot.exists else {}
+        count = int(data.get("count", 0))
+        if count >= limit:
+            return False
+        txn.set(ref, {
+            "count": count + 1,
+            "window_start": window_start,
+            "expires_at": datetime.fromtimestamp(window_start + (window_seconds * 2), tz=timezone.utc),
+        })
+        return True
+
+    return increment_bucket(transaction)
+
+def rate_limit_auth(route_key, limit, window_seconds=60):
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapped(*args, **kwargs):
+            try:
+                allowed = _consume_rate_limit(route_key, limit, window_seconds)
+            except Exception:
+                # Fail closed: do not allow authentication traffic when the
+                # shared limiter cannot reliably enforce its threshold.
+                app.logger.exception("Authentication rate limiter unavailable: route=%s", route_key)
+                return jsonify({"success": False, "error": "Authentication service temporarily unavailable."}), 503
+            if not allowed:
+                response = jsonify({"success": False, "error": "Too many requests. Please wait and try again."})
+                response.status_code = 429
+                response.headers["Retry-After"] = str(window_seconds - (int(time.time()) % window_seconds))
+                return response
+            return view_func(*args, **kwargs)
+        return wrapped
+    return decorator
 
 @app.after_request
 def apply_global_security_headers(response):
@@ -663,6 +737,8 @@ def resources_page():
 # =========================================================
 
 @app.route("/api/resolve-user", methods=["GET"])
+@rate_limit_auth("resolve_user", 10)
+
 def resolve_user():
     try:
         if mother_db is None:
@@ -772,6 +848,8 @@ def staff_login_firebase_config():
 # =========================================================
 
 @app.route("/api/staff/session", methods=["POST"])
+@rate_limit_auth("staff_session", 5)
+
 def establish_staff_session():
     try:
         if not _mfa_request_origin_valid():
@@ -866,6 +944,8 @@ def establish_staff_session():
 
 
 @app.route("/api/staff/mfa/verify", methods=["POST"])
+@rate_limit_auth("staff_mfa_verify", 10)
+
 def verify_staff_mfa():
     try:
         if not _mfa_request_origin_valid():
@@ -980,6 +1060,8 @@ def verify_staff_mfa():
 
 
 @app.route("/api/staff/mfa/resend", methods=["POST"])
+@rate_limit_auth("staff_mfa_resend", 3)
+
 def resend_staff_mfa():
     try:
         if not _mfa_request_origin_valid():
