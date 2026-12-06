@@ -6,8 +6,6 @@
     <title>Profile Information - Staff Portal</title>
     <script src="https://cdn.tailwindcss.com"></script>
     
-    {% include 'firebase_config.html' ignore missing %}
-    
     <script type="module" src="{{ url_for('static', filename='js/auth_guard.js') }}"></script>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
@@ -78,164 +76,120 @@
         </div>
     </main>
 
-    <!-- DYNAMIC MULTI-TENANT PROFILE SCRIPT -->
-    <script type="module">
-        import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-        import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-        import { getFirestore, doc, getDoc, setDoc, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+    <!-- Profile data is loaded and saved only through the authenticated Flask session. -->
+    <script>
+        let profileCsrfToken = "";
 
-        let auth, db;
-
-        async function initProfileModule() {
-            try {
-                const response = await fetch('/api/firebase-config');
-                const configData = await response.json();
-
-                if (configData.facility_name) {
-                    const label = document.getElementById('facility-node-label');
-                    if (label) label.innerText = `Staff Node: ${configData.facility_name}`;
-                }
-
-                // REUSE EXISTING FIREBASE APP OR INITIALIZE
-                let app;
-                if (getApps().length === 0) {
-                    app = initializeApp(configData.firebase);
-                } else {
-                    app = getApp();
-                }
-
-                auth = getAuth(app);
-                db = getFirestore(app);
-
-                bindAuthState();
-            } catch (e) {
-                console.error("Profile initialization error:", e);
+        async function readJsonResponse(response) {
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.success !== true) {
+                throw new Error(data.error || "The request could not be completed.");
             }
+            return data;
         }
 
-        function bindAuthState() {
-            onAuthStateChanged(auth, async (user) => {
-                if (user) {
-                    const rawEmail = user.email;
-                    const lowerEmail = user.email.toLowerCase();
-                    document.getElementById('profile-email').value = lowerEmail;
-                    
-                    try {
-                        let data = null;
+        async function loadStaffProfile() {
+            const button = document.getElementById("btn-update-profile");
+            button.disabled = true;
+            try {
+                const [profileResponse, csrfResponse] = await Promise.all([
+                    fetch("/api/profile", {
+                        method: "GET",
+                        credentials: "same-origin",
+                        cache: "no-store",
+                        headers: { "Accept": "application/json" }
+                    }),
+                    fetch("/api/art/csrf-token", {
+                        method: "GET",
+                        credentials: "same-origin",
+                        cache: "no-store",
+                        headers: { "Accept": "application/json" }
+                    })
+                ]);
+                const profileData = await readJsonResponse(profileResponse);
+                const csrfData = await readJsonResponse(csrfResponse);
+                profileCsrfToken = String(csrfData.csrf_token || "");
+                if (!profileCsrfToken) throw new Error("Unable to establish request security token. Reload the page.");
 
-                        // Strategy 1: Look up document by lowercased email key
-                        let docSnap = await getDoc(doc(db, "authorized_clinical_staff", lowerEmail));
-                        if (docSnap.exists()) {
-                            data = docSnap.data();
-                        } else {
-                            // Strategy 2: Look up document by raw email key
-                            docSnap = await getDoc(doc(db, "authorized_clinical_staff", rawEmail));
-                            if (docSnap.exists()) {
-                                data = docSnap.data();
-                            } else {
-                                // Strategy 3: Query collection where 'email' field matches
-                                const qEmail = query(collection(db, "authorized_clinical_staff"), where("email", "==", lowerEmail));
-                                const snapEmail = await getDocs(qEmail);
-                                
-                                if (!snapEmail.empty) {
-                                    data = snapEmail.docs[0].data();
-                                } else {
-                                    // Strategy 4: Query collection where 'uid' field matches
-                                    const qUid = query(collection(db, "authorized_clinical_staff"), where("uid", "==", user.uid));
-                                    const snapUid = await getDocs(qUid);
-                                    if (!snapUid.empty) {
-                                        data = snapUid.docs[0].data();
-                                    }
-                                }
-                            }
-                        }
-
-                        if (data) {
-                            const resolvedName = data.lastNameFirstName || data.name || user.displayName || lowerEmail;
-                            const resolvedPosition = data.positionRole || 'Clinical Staff';
-                            const resolvedClearance = data.clearancePermission || 'Viewer';
-
-                            document.getElementById('profile-name').value = resolvedName;
-                            document.getElementById('profile-position').value = resolvedPosition;
-                            document.getElementById('profile-clearance').value = resolvedClearance;
-                            
-                            localStorage.setItem('user_name', resolvedName);
-                            localStorage.setItem('user_clearance', resolvedClearance);
-                            localStorage.setItem('user_position', resolvedPosition);
-
-                            if (data.bday) {
-                                document.getElementById('profile-bday').value = data.bday;
-                                calculateProfileAge(data.bday);
-                            }
-                        } else {
-                            const fallbackName = user.displayName || lowerEmail;
-                            document.getElementById('profile-name').value = fallbackName;
-                            document.getElementById('profile-position').value = 'Clinical Staff';
-                            document.getElementById('profile-clearance').value = 'Viewer';
-
-                            localStorage.setItem('user_name', fallbackName);
-                            localStorage.setItem('user_clearance', 'Viewer');
-                            localStorage.setItem('user_position', 'Staff');
-                        }
-                    } catch (err) {
-                        console.error("Profile fetch error:", err);
-                        document.getElementById('profile-name').value = user.displayName || lowerEmail;
-                    }
-                }
-            });
+                const profile = profileData.profile || {};
+                document.getElementById("profile-name").value = profile.name || "";
+                document.getElementById("profile-bday").value = profile.bday || "";
+                document.getElementById("profile-email").value = profile.email || "";
+                document.getElementById("profile-position").value = profile.position || "Staff";
+                document.getElementById("profile-clearance").value = profile.clearance || "Viewer";
+                document.getElementById("facility-node-label").textContent = `Staff Node: ${profile.facility_name || "Assigned Facility"}`;
+                if (profile.bday) calculateProfileAge(profile.bday);
+                localStorage.setItem("user_name", profile.name || "Staff");
+            } catch (error) {
+                console.error("Profile load failed:", error);
+                alert(error.message || "Unable to load your profile. Please reload the page.");
+            } finally {
+                button.disabled = false;
+            }
         }
 
         function calculateProfileAge(birthdate) {
-            if (!birthdate) return;
-            const birth = new Date(birthdate);
-            if (isNaN(birth.getTime())) return;
-            
-            const today = new Date();
-            let age = today.getFullYear() - birth.getFullYear();
-            const monthDiff = today.getMonth() - birth.getMonth();
-            
-            if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
-                age--;
+            const ageField = document.getElementById("profile-age");
+            if (!birthdate) { ageField.value = "--"; return; }
+            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthdate);
+            if (!match) { ageField.value = "--"; return; }
+            const year = Number(match[1]);
+            const month = Number(match[2]) - 1;
+            const day = Number(match[3]);
+            const birth = new Date(year, month, day);
+            if (birth.getFullYear() !== year || birth.getMonth() !== month || birth.getDate() !== day) {
+                ageField.value = "--"; return;
             }
-            
-            document.getElementById('profile-age').value = age >= 0 ? age : 0;
+            const today = new Date();
+            let age = today.getFullYear() - year;
+            if (today.getMonth() < month || (today.getMonth() === month && today.getDate() < day)) age--;
+            ageField.value = age >= 0 ? String(age) : "--";
         }
 
         async function saveProfileChanges() {
-            if (!auth || !auth.currentUser) return;
-            const user = auth.currentUser;
-            const userEmail = user.email.toLowerCase();
+            const name = document.getElementById("profile-name").value.trim();
+            const bday = document.getElementById("profile-bday").value;
+            const button = document.getElementById("btn-update-profile");
+            if (name.length < 2 || name.length > 120) {
+                alert("Enter a staff name between 2 and 120 characters.");
+                return;
+            }
+            if (!profileCsrfToken) {
+                alert("Security token is missing. Please reload the page and try again.");
+                return;
+            }
 
-            const namePayload = document.getElementById('profile-name').value.trim();
-            const bdayPayload = document.getElementById('profile-bday').value;
-            const btn = document.getElementById('btn-update-profile');
-
-            btn.disabled = true;
-            btn.innerText = "Saving Changes...";
-
+            button.disabled = true;
+            button.textContent = "Saving Changes...";
             try {
-                await setDoc(doc(db, "authorized_clinical_staff", userEmail), {
-                    lastNameFirstName: namePayload,
-                    bday: bdayPayload,
-                    email: userEmail,
-                    uid: user.uid
-                }, { merge: true });
-
-                localStorage.setItem('user_name', namePayload);
-                alert("SUCCESS: Profile information updated successfully.");
-            } catch (err) {
-                console.error("Profile update error:", err);
-                alert("CRITICAL ERROR: Failed to update profile.");
+                const response = await fetch("/api/profile/update", {
+                    method: "POST",
+                    credentials: "same-origin",
+                    cache: "no-store",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "X-CSRF-Token": profileCsrfToken
+                    },
+                    // Deliberately allowlist only the two self-service fields.
+                    body: JSON.stringify({ name, bday })
+                });
+                const data = await readJsonResponse(response);
+                document.getElementById("profile-name").value = data.name;
+                localStorage.setItem("user_name", data.name);
+                alert("Profile information updated successfully.");
+            } catch (error) {
+                console.error("Profile update failed:", error);
+                alert(error.message || "Unable to update profile. Please try again.");
             } finally {
-                btn.disabled = false;
-                btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Update Profile`;
+                button.disabled = false;
+                button.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Update Profile`;
             }
         }
 
         window.calculateProfileAge = calculateProfileAge;
         window.saveProfileChanges = saveProfileChanges;
-
-        initProfileModule();
+        document.addEventListener("DOMContentLoaded", loadStaffProfile);
     </script>
 </body>
 </html>

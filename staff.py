@@ -1280,33 +1280,178 @@ FACILITY_USER_CLEARANCES = {"Viewer", "Editor", "Admin"}
 
 @app.route("/api/profile/update", methods=["POST"])
 def update_staff_profile():
-    """Update only self-service profile fields; authorization fields remain server-managed."""
+    """Allow staff to update only their own name and birthdate."""
+
     context, error = get_art_staff_context()
     if error:
         return error
+
     if not verify_art_csrf_token():
-        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+        return jsonify({
+            "success": False,
+            "error": "CSRF validation failed."
+        }), 403
+
     payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify({"success": False, "error": "Invalid profile request."}), 400
-    name = str(payload.get("name", "")).strip()
-    bday = str(payload.get("bday", "")).strip()
-    if len(name) < 2 or len(name) > 120:
-        return jsonify({"success": False, "error": "Enter a valid staff name (2–120 characters)."}), 400
-    if bday and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", bday):
-        return jsonify({"success": False, "error": "Invalid birthdate format."}), 400
+
+    # Strict allowlist: reject role, position, email, UID,
+    # facility ID, clearance, and every other extra field.
+    if (
+        not isinstance(payload, dict)
+        or set(payload.keys()) != {"name", "bday"}
+    ):
+        return jsonify({
+            "success": False,
+            "error": "Only name and birthdate may be updated."
+        }), 400
+
+    name = payload.get("name")
+    bday = payload.get("bday")
+
+    if not isinstance(name, str) or not isinstance(bday, str):
+        return jsonify({
+            "success": False,
+            "error": "Invalid profile values."
+        }), 400
+
+    name = name.strip()
+    bday = bday.strip()
+
+    if (
+        len(name) < 2
+        or len(name) > 120
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    ):
+        return jsonify({
+            "success": False,
+            "error": "Enter a valid staff name (2–120 characters)."
+        }), 400
+
+    if bday:
+        try:
+            parsed = datetime.strptime(bday, "%Y-%m-%d").date()
+
+            if (
+                parsed.isoformat() != bday
+                or parsed.year < 1900
+                or parsed > datetime.now(timezone.utc).date()
+            ):
+                raise ValueError("Invalid birthdate")
+
+        except ValueError:
+            return jsonify({
+                "success": False,
+                "error": "Enter a valid birthdate."
+            }), 400
+
     try:
-        staff_ref = mother_db.collection("authorized_clinical_staff").document(context["email"])
-        staff_ref.set({"lastNameFirstName": name, "bday": bday}, merge=True)
+        staff_ref = (
+            mother_db.collection("authorized_clinical_staff")
+            .document(context["email"])
+        )
+
+        staff_snapshot = staff_ref.get()
+
+        if not staff_snapshot.exists:
+            return jsonify({
+                "success": False,
+                "error": "Staff profile not found."
+            }), 404
+
+        staff_data = staff_snapshot.to_dict() or {}
+
+        # Revalidate staff identity and facility ownership.
+        if (
+            str(staff_data.get("uid", "")).strip() != context["uid"]
+            or str(staff_data.get("facility_id", "")).strip()
+            != context["facility_id"]
+            or staff_data.get("accountInitialized") is not True
+            or staff_data.get("active", True) is False
+        ):
+            session.clear()
+            return jsonify({
+                "success": False,
+                "error": "Staff authorization could not be verified."
+            }), 403
+
+        update_data = {
+            "lastNameFirstName": name,
+            "bday": bday
+        }
+
+        # Resolve tenant exclusively from the authenticated session.
         tenant_app = get_facility_admin_sdk(context["facility_id"])
         tenant_db = firestore.client(app=tenant_app)
-        tenant_db.collection("authorized_clinical_staff").document(context["email"]).set({
-            "lastNameFirstName": name, "bday": bday
-        }, merge=True)
-        return jsonify({"success": True, "name": name, "bday": bday}), 200
+
+        tenant_ref = (
+            tenant_db.collection("authorized_clinical_staff")
+            .document(context["email"])
+        )
+
+        tenant_snapshot = tenant_ref.get()
+        tenant_data = tenant_snapshot.to_dict() or {}
+
+        old_tenant_values = {
+            "lastNameFirstName": tenant_data.get(
+                "lastNameFirstName",
+                staff_data.get("lastNameFirstName", "")
+            ),
+            "bday": tenant_data.get(
+                "bday",
+                staff_data.get("bday", "")
+            )
+        }
+
+        # Update tenant first.
+        tenant_ref.set(update_data, merge=True)
+
+        try:
+            # Update Mother DB and record audit event together.
+            batch = mother_db.batch()
+
+            batch.set(staff_ref, update_data, merge=True)
+
+            audit_ref = mother_db.collection(
+                "facility_audit_logs"
+            ).document()
+
+            batch.set(audit_ref, {
+                "facility_id": context["facility_id"],
+                "action": "STAFF_SELF_PROFILE_UPDATE",
+                "actor_uid": context["uid"],
+                "actor_email": context["email"],
+                "changed_fields": ["name", "bday"],
+                "timestamp": firestore.SERVER_TIMESTAMP
+            })
+
+            batch.commit()
+
+        except Exception:
+            # Attempt rollback if Mother DB update fails.
+            try:
+                tenant_ref.set(old_tenant_values, merge=True)
+            except Exception:
+                app.logger.exception(
+                    "Profile rollback failed; database reconciliation required."
+                )
+            raise
+
+        session["staff_name"] = name
+        session.modified = True
+
+        return jsonify({
+            "success": True,
+            "name": name,
+            "bday": bday
+        }), 200
+
     except Exception:
         app.logger.exception("Staff self-service profile update failed")
-        return jsonify({"success": False, "error": "Unable to update profile."}), 503
+
+        return jsonify({
+            "success": False,
+            "error": "Unable to update profile."
+        }), 503
 
 
 def get_facility_user_admin_context():
