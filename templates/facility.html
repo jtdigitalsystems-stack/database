@@ -241,28 +241,67 @@
             initFacilityWorkspace();
         });
 
-        async function initFacilityWorkspace() {
-            try {
-                // 1. Fetch Active Facility Context from Flask Session
-                const res = await fetch('/api/firebase-config', { credentials: 'same-origin', cache: 'no-store' });
-                const configData = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(configData.error || `Unable to load facility context (HTTP ${res.status}).`);
+        
+async function initFacilityWorkspace() {
+    const fields = {
+        name: document.getElementById('view-fac-name'),
+        email: document.getElementById('view-fac-email'),
+        contact: document.getElementById('view-fac-contact'),
+        address: document.getElementById('view-fac-address')
+    };
 
-                currentFacilityId = configData.facility_id || 'master';
-                
-                document.getElementById('active-node-badge').innerText = `Node ID: ${currentFacilityId}`;
-                if (configData.facility_name) {
-                    document.getElementById('view-fac-name').value = configData.facility_name;
-                    document.getElementById('facility-node-subtitle').innerText = `Active Tenant Node: ${configData.facility_name}`;
-                }
+    const badge = document.getElementById('active-node-badge');
+    const subtitle = document.getElementById('facility-node-subtitle');
 
-                // 2. Fetch Users for the Active Facility
-                loadFacilityUsersList();
+    try {
+        const res = await fetch('/api/firebase-config', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json' }
+        });
 
-            } catch (e) {
-                console.error("Facility workspace initialization error:", e);
-            }
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+            throw new Error(
+                data.error || `Facility request failed (${res.status})`
+            );
         }
+
+        currentFacilityId = data.facility_id;
+
+        if (!currentFacilityId || currentFacilityId === 'master') {
+            throw new Error('Invalid facility context.');
+        }
+
+        // Populate facility information
+        fields.name.value = data.facility_name || data.name || 'Not provided';
+        fields.email.value = data.email || 'Not provided';
+        fields.contact.value = data.contact_number || 'Not provided';
+        fields.address.value = data.address || 'Not provided';
+
+        badge.textContent = `Node ID: ${currentFacilityId}`;
+        subtitle.textContent =
+            `Active Tenant Node: ${data.facility_name || currentFacilityId}`;
+
+        console.log('Facility information loaded successfully.');
+
+        // Load staff only after facility context is validated
+        await loadFacilityUsersList();
+
+    } catch (error) {
+        console.error('Facility workspace initialization error:', error);
+
+        Object.values(fields).forEach(field => {
+            if (field) field.value = 'Unable to load';
+        });
+
+        badge.textContent = 'Node ID: Error';
+        subtitle.textContent = error.message || 'Facility information unavailable.';
+    }
+}
+
 
         async function loadFacilityUsersList() {
             const tbody = document.getElementById('users-table-body');
