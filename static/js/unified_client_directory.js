@@ -34,7 +34,9 @@
         records: [],
         loaded: false,
         loading: false,
-        query: ''
+        query: '',
+        selectedUics: new Set(),
+        qrGenerating: false
     };
 
     // --------------------------------------------------
@@ -218,6 +220,41 @@
         color:#64748b!important;
     }
 
+
+    #ucd-selection-tools {
+        display:flex;align-items:center;justify-content:space-between;gap:10px;
+        flex-wrap:wrap;margin-top:10px;font-size:12px;color:#475569;
+    }
+    #ucd-selection-tools label {display:flex;align-items:center;gap:7px;font-weight:700;}
+    #ucd-bulk-qr {border:0;border-radius:8px;padding:8px 11px;background:#0f766e;color:#fff;font-size:11px;font-weight:800;cursor:pointer;}
+    #ucd-bulk-qr:disabled {opacity:.45;cursor:not-allowed;}
+    .ucd-row-select {width:16px;height:16px;accent-color:#0f766e;cursor:pointer;}
+    .ucd-action.qr {background:#7c3aed;}
+    #ucd-qr-modal {position:fixed;inset:0;z-index:10020;background:#0f172a99;display:none;align-items:center;justify-content:center;padding:18px;font-family:system-ui,sans-serif;}
+    #ucd-qr-dialog {width:min(900px,100%);max-height:92vh;overflow:auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 24px 80px #0005;}
+    #ucd-qr-dialog header {display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;}
+    #ucd-qr-dialog h3 {margin:0;font-size:17px;color:#0f172a;}
+    #ucd-qr-dialog p {font-size:12px;color:#64748b;line-height:1.5;}
+    #ucd-qr-modal-actions {display:flex;gap:8px;justify-content:flex-end;margin:12px 0;}
+    #ucd-qr-modal-actions button {border:0;border-radius:8px;padding:9px 12px;font-weight:800;cursor:pointer;}
+    #ucd-qr-print {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
+    .ucd-qr-label {border:1px solid #cbd5e1;border-radius:9px;padding:12px;display:flex;flex-direction:column;align-items:center;text-align:center;break-inside:avoid;min-height:190px;}
+    .ucd-qr-label img {width:128px;height:128px;object-fit:contain;}
+    .ucd-qr-label strong {font-size:12px;color:#0f172a;margin-bottom:4px;overflow-wrap:anywhere;}
+    .ucd-qr-label span {font-size:10px;color:#475569;}
+    @media(max-width:650px) { #ucd-qr-print {grid-template-columns:repeat(2,minmax(0,1fr));} }
+    @media print {
+        @page {margin:10mm;}
+        body * {visibility:hidden!important;}
+        #ucd-qr-print,#ucd-qr-print * {visibility:visible!important;}
+        #ucd-qr-modal {display:block!important;position:absolute!important;inset:0!important;padding:0!important;background:#fff!important;}
+        #ucd-qr-dialog {width:100%!important;max-height:none!important;overflow:visible!important;padding:0!important;box-shadow:none!important;}
+        #ucd-qr-dialog header,#ucd-qr-dialog > p,#ucd-qr-modal-actions {display:none!important;}
+        #ucd-qr-print {position:absolute!important;left:0!important;top:0!important;width:100%!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6mm!important;}
+        .ucd-qr-label {border:1px solid #999!important;border-radius:0!important;min-height:0!important;padding:5mm!important;}
+        .ucd-qr-label img {width:32mm!important;height:32mm!important;}
+    }
+
     @media(max-width:650px) {
         #ucd-backdrop {
             padding:0;
@@ -336,6 +373,29 @@
 
         tools.appendChild(search);
 
+        const selectionTools = el('div', { id: 'ucd-selection-tools' });
+        const selectVisibleLabel = el('label');
+        const selectVisible = el('input', { type: 'checkbox', id: 'ucd-select-visible' });
+        selectVisible.className = 'ucd-row-select';
+        selectVisible.addEventListener('change', () => {
+            const visible = getFilteredRecords();
+            visible.forEach(record => {
+                const uic = String(record.uic || '').trim().toUpperCase();
+                if (selectVisible.checked) state.selectedUics.add(uic);
+                else state.selectedUics.delete(uic);
+            });
+            renderRows();
+        });
+        selectVisibleLabel.append(selectVisible, document.createTextNode('Select visible clients'));
+        const selectionActions = el('div');
+        const selectedCount = el('span', { id: 'ucd-selected-count' }, '0 selected');
+        selectedCount.style.marginRight = '9px';
+        const bulkQr = el('button', { id: 'ucd-bulk-qr', type: 'button' }, 'Generate selected QR labels');
+        bulkQr.disabled = true;
+        bulkQr.addEventListener('click', () => generateQrLabels(Array.from(state.selectedUics)));
+        selectionActions.append(selectedCount, bulkQr);
+        selectionTools.append(selectVisibleLabel, selectionActions);
+
         const status = el(
             'div',
             { id: 'ucd-status' },
@@ -359,6 +419,7 @@
         const headRow = el('tr');
 
         [
+            'Select',
             'Name',
             'UIC',
             'Birthday',
@@ -382,6 +443,7 @@
         panel.append(
             header,
             tools,
+            selectionTools,
             status,
             error,
             tableWrap
@@ -540,10 +602,11 @@
                     : 'No records to display.'
             );
 
-            td.colSpan = 7;
+            td.colSpan = 8;
 
             tr.appendChild(td);
             tbody.appendChild(tr);
+            updateQrSelectionUI();
 
             return;
         }
@@ -552,7 +615,21 @@
             const tr = el('tr');
             tr.dataset.uic = String(record.uic || '');
 
+            const selectCell = el('td');
+            const rowSelect = el('input', { type: 'checkbox', 'aria-label': 'Select client for QR generation' });
+            rowSelect.className = 'ucd-row-select';
+            const rowUic = String(record.uic || '').trim().toUpperCase();
+            rowSelect.checked = state.selectedUics.has(rowUic);
+            rowSelect.addEventListener('change', () => {
+                if (rowSelect.checked) state.selectedUics.add(rowUic);
+                else state.selectedUics.delete(rowUic);
+                updateQrSelectionUI();
+            });
+            selectCell.appendChild(rowSelect);
+            tr.appendChild(selectCell);
+
             [
+
                 record.name || '—',
                 record.uic || '—',
                 record.birthday || '—',
@@ -616,9 +693,165 @@
                 actions.appendChild(prepButton);
             }
 
+            const qrButton = el(
+                'button',
+                { type: 'button', className: 'ucd-action qr', title: 'Generate a client QR label' },
+                'QR'
+            );
+            qrButton.addEventListener('click', () => generateQrLabels([record.uic]));
+            actions.appendChild(qrButton);
+
             tr.appendChild(actions);
             tbody.appendChild(tr);
         });
+        updateQrSelectionUI();
+    }
+
+    function getFilteredRecords() {
+        const query = state.query;
+        return state.records.filter(record => {
+            const searchable = [record.name, record.uic, ...(record.programs || [])]
+                .join(' ').toLowerCase();
+            return !query || searchable.includes(query);
+        });
+    }
+
+    function updateQrSelectionUI() {
+        const count = document.getElementById('ucd-selected-count');
+        const button = document.getElementById('ucd-bulk-qr');
+        const selectVisible = document.getElementById('ucd-select-visible');
+        const visible = getFilteredRecords();
+        const visibleSelected = visible.filter(record =>
+            state.selectedUics.has(String(record.uic || '').trim().toUpperCase())
+        ).length;
+        if (count) count.textContent = `${state.selectedUics.size} selected`;
+        if (button) {
+            button.disabled = state.qrGenerating || state.selectedUics.size === 0 || state.selectedUics.size > 25;
+            button.textContent = state.selectedUics.size > 25
+                ? 'Select 25 or fewer clients'
+                : `Generate selected QR labels (${state.selectedUics.size})`;
+        }
+        if (selectVisible) {
+            selectVisible.checked = visible.length > 0 && visibleSelected === visible.length;
+            selectVisible.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
+        }
+    }
+
+    async function getQrCsrfHeaders() {
+        const [artResponse, prepResponse] = await Promise.all([
+            fetch('/api/art/csrf-token', { credentials: 'same-origin', cache: 'no-store' }),
+            fetch('/api/prep/csrf-token', { credentials: 'same-origin', cache: 'no-store' })
+        ]);
+        const [art, prep] = await Promise.all([
+            artResponse.json().catch(() => ({})),
+            prepResponse.json().catch(() => ({}))
+        ]);
+        if (!artResponse.ok || !prepResponse.ok || !art.success || !prep.success || !art.csrf_token || !prep.csrf_token) {
+            throw new Error('Your ART and PrEP staff authorization could not be verified.');
+        }
+        return {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'X-CSRF-Token': art.csrf_token,
+            'X-CSRF-Token-Prep': prep.csrf_token
+        };
+    }
+
+    async function generateQrLabels(rawUics) {
+        if (state.qrGenerating) return;
+        const uics = Array.from(new Set((rawUics || []).map(value =>
+            String(value || '').trim().toUpperCase()
+        ).filter(value => UIC_PATTERN.test(value))));
+        if (!uics.length) return;
+        if (uics.length > 25) {
+            window.alert('Generate QR labels in batches of 25 clients or fewer.');
+            return;
+        }
+
+        state.qrGenerating = true;
+        const bulkButton = document.getElementById('ucd-bulk-qr');
+        if (bulkButton) bulkButton.disabled = true;
+        const status = document.getElementById('ucd-status');
+        if (status) status.textContent = `Generating ${uics.length} secure QR label(s)…`;
+
+        try {
+            const headers = await getQrCsrfHeaders();
+            const response = await fetch('/api/qr/generate', {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers,
+                body: JSON.stringify({ uics })
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || payload.success !== true) {
+                throw new Error(payload.error || `QR generation failed (HTTP ${response.status}).`);
+            }
+
+            showQrPrintPreview(Array.isArray(payload.labels) ? payload.labels : []);
+            if (Array.isArray(payload.skipped) && payload.skipped.length) {
+                const reasons = payload.skipped.map(item => `${item.uic}: ${item.reason}`).join('\n');
+                window.alert(`${payload.generated_count || 0} QR label(s) generated. ${payload.skipped_count} client(s) skipped:\n\n${reasons}`);
+            }
+            if (status) {
+                status.textContent = `${payload.generated_count || 0} QR label(s) generated; ${payload.skipped_count || 0} skipped.`;
+            }
+            state.selectedUics.clear();
+            renderRows();
+        } catch (error) {
+            window.alert(error.message || 'Unable to generate QR labels.');
+            if (status) status.textContent = 'QR generation did not complete.';
+        } finally {
+            state.qrGenerating = false;
+            updateQrSelectionUI();
+        }
+    }
+
+    function showQrPrintPreview(labels) {
+        let modal = document.getElementById('ucd-qr-modal');
+        if (!modal) {
+            modal = el('div', { id: 'ucd-qr-modal' });
+            const dialog = el('section', { id: 'ucd-qr-dialog', role: 'dialog', 'aria-label': 'Printable client QR labels' });
+            const header = el('header');
+            header.appendChild(el('h3', {}, 'Client QR labels'));
+            const close = el('button', { type: 'button' }, 'Close');
+            close.addEventListener('click', () => { modal.style.display = 'none'; });
+            header.appendChild(close);
+            const note = el('p', {}, 'Each QR contains only an opaque identity token. Keep printed labels in a secure location and do not photograph or share them.');
+            const actions = el('div', { id: 'ucd-qr-modal-actions' });
+            const printButton = el('button', { type: 'button' }, 'Print labels');
+            printButton.style.background = '#0f766e';
+            printButton.style.color = '#fff';
+            printButton.addEventListener('click', () => window.print());
+            actions.appendChild(printButton);
+            const printArea = el('div', { id: 'ucd-qr-print' });
+            dialog.append(header, note, actions, printArea);
+            modal.appendChild(dialog);
+            modal.addEventListener('click', event => {
+                if (event.target === modal) modal.style.display = 'none';
+            });
+            document.body.appendChild(modal);
+        }
+
+        const printArea = document.getElementById('ucd-qr-print');
+        if (!printArea) return;
+        printArea.replaceChildren();
+        labels.forEach(label => {
+            const record = state.records.find(item =>
+                String(item.uic || '').trim().toUpperCase() === String(label.uic || '').trim().toUpperCase()
+            );
+            const card = el('article', { className: 'ucd-qr-label' });
+            card.appendChild(el('strong', {}, record && record.name ? record.name : 'Authorized client'));
+            const normalizedUic = String(label.uic || '').trim().toUpperCase();
+            card.appendChild(el('span', {}, `UIC ending ${normalizedUic.slice(-4) || '—'}`));
+            const image = el('img');
+            image.alt = 'Client identity QR code';
+            image.src = label.qr_data_uri;
+            card.appendChild(image);
+            printArea.appendChild(card);
+        });
+        modal.style.display = labels.length ? 'flex' : 'none';
+        if (!labels.length) window.alert('No QR labels were generated. Check the client code and record linkage.');
     }
 
     // --------------------------------------------------
@@ -799,6 +1032,17 @@
         if (status) status.textContent = 'QR match found — choose the authorized ART or PrEP record.';
         return true;
     }
+
+    // Called by the Generate Client QR action inside the existing ART/PrEP profile viewer.
+    window.generateClientQrLabelFromProfile = function () {
+        const uicElement = document.getElementById('view-header-uic');
+        const uic = String(uicElement ? uicElement.textContent : '').trim().toUpperCase();
+        if (!UIC_PATTERN.test(uic) || uic === 'NEW REGISTRY ENTRY') {
+            window.alert('Open an existing client profile before generating its QR label.');
+            return;
+        }
+        generateQrLabels([uic]);
+    };
 
     window.UnifiedClientDirectory = {
         selectByUic: selectClientByUic,

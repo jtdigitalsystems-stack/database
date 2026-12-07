@@ -4832,6 +4832,280 @@ def qr_identity_lookup(cipher):
 # =========================================================
 
 # =========================================================
+# SECURE CLIENT QR LABEL GENERATION
+# Uses the existing client_identities cipher consumed by the phone scanner.
+# =========================================================
+
+QR_GENERATION_BATCH_LIMIT = 25
+
+
+def qr_collect_generation_indexes(db, facility_id):
+    """Build active UIC-to-client-code maps from tenant records only."""
+    uic_map = {}
+    uic_issues = {}
+    code_uics = {}
+    program_indexes = {}
+    program_specs = (
+        ("ART", "clients_registry", "clients_demographics", art_normalize_uic),
+        ("PREP", "prep_registry", "prep_demographics", prep_normalize_uic),
+    )
+
+    for program, registry_name, demo_name, normalizer in program_specs:
+        demo_snapshots = list(db.collection(demo_name).stream())
+        registry_snapshots = list(db.collection(registry_name).stream())
+        demo_by_id = {snap.id: snap for snap in demo_snapshots}
+        decoded_demo = {
+            snap.id: clinical_decode(facility_id, snap, program, demo_name)
+            for snap in demo_snapshots
+        }
+        decoded_registry = {
+            snap.id: clinical_decode(facility_id, snap, program, registry_name)
+            for snap in registry_snapshots
+        }
+
+        # Match the existing shared-identity helper's document-link semantics.
+        records_by_code = {}
+        for collection_name, snapshots, decoded in (
+            (demo_name, demo_snapshots, decoded_demo),
+            (registry_name, registry_snapshots, decoded_registry),
+        ):
+            for snapshot in snapshots:
+                data = decoded.get(snapshot.id, {})
+                client_code = str(data.get("generated_serial_code") or "").strip()
+                if not client_code or client_code == "---":
+                    continue
+                key = client_code.casefold()
+                entry = records_by_code.setdefault(key, {
+                    "client_code": client_code,
+                    "document_id": snapshot.id,
+                    "collections": [],
+                    "ambiguous": False,
+                    "conflicting_document_ids": [],
+                })
+                if entry["document_id"] != snapshot.id:
+                    entry["ambiguous"] = True
+                    if snapshot.id not in entry["conflicting_document_ids"]:
+                        entry["conflicting_document_ids"].append(snapshot.id)
+                if collection_name not in entry["collections"]:
+                    entry["collections"].append(collection_name)
+
+        program_indexes[program] = records_by_code
+
+        # Only paired, active registry + demographics records are eligible.
+        for registry_snapshot in registry_snapshots:
+            registry = decoded_registry.get(registry_snapshot.id, {})
+            demo_snapshot = demo_by_id.get(registry_snapshot.id)
+            demographics = decoded_demo.get(registry_snapshot.id, {})
+
+            if registry.get("isArchived", False) is True or demographics.get("isArchived", False) is True:
+                continue
+
+            registry_uic = normalizer(registry.get("uic"))
+            demo_uic = normalizer(demographics.get("uic"))
+            uic = registry_uic or demo_uic
+            if not uic:
+                continue
+
+            if not demo_snapshot or not demo_snapshot.exists:
+                uic_issues.setdefault(uic, "The matching demographics record is missing.")
+                continue
+            if registry_uic and demo_uic and registry_uic != demo_uic:
+                uic_issues[uic] = "Registry and demographics identifiers do not match."
+                continue
+
+            registry_code = str(registry.get("generated_serial_code") or "").strip()
+            demo_code = str(demographics.get("generated_serial_code") or "").strip()
+            if registry_code and demo_code and registry_code.casefold() != demo_code.casefold():
+                uic_issues[uic] = "Registry and demographics client codes do not match."
+                continue
+
+            client_code = registry_code or demo_code
+            if not client_code or client_code == "---":
+                uic_issues.setdefault(uic, "No generated client code is available for this record.")
+                continue
+
+            uic_map.setdefault(uic, []).append({
+                "program": program,
+                "client_code": client_code,
+                "document_id": registry_snapshot.id,
+            })
+            code_uics.setdefault(client_code.casefold(), set()).add(uic)
+
+    return (
+        uic_map,
+        uic_issues,
+        program_indexes.get("ART", {}),
+        program_indexes.get("PREP", {}),
+        code_uics,
+    )
+
+
+def qr_validate_generation_mapping(
+    client_code, expected_uic, source_records, art_records, prep_records, code_uics
+):
+    """Reject ambiguous or cross-client identity mappings before QR creation."""
+    code_key = str(client_code or "").casefold()
+    if code_uics.get(code_key, set()) != {expected_uic}:
+        return False, "This client code is missing, duplicated, or linked to another client."
+
+    source_by_program = {item["program"]: item for item in source_records}
+    for program, records in (("ART", art_records), ("PREP", prep_records)):
+        record = records.get(code_key)
+        if not record:
+            continue
+        if record.get("ambiguous"):
+            return False, f"The {program} client code is linked to ambiguous document IDs."
+        source = source_by_program.get(program)
+        if not source or str(record.get("document_id") or "") != str(source.get("document_id") or ""):
+            return False, f"The {program} identity link does not match the selected client record."
+
+    return True, None
+
+
+@app.route("/api/qr/generate", methods=["POST"])
+@rate_limit_auth("qr_generate", 5, 60)
+def qr_generate_client_labels():
+    """Generate printable QR labels for existing clients in the current facility."""
+    allowed_roles = {"Editor", "Admin", "SuperAdmin"}
+    art_context, art_error = get_art_staff_context(allowed_roles)
+    if art_error:
+        return art_error
+    prep_context, prep_error = get_prep_staff_context(allowed_roles)
+    if prep_error:
+        return prep_error
+
+    if (
+        art_context["facility_id"] != prep_context["facility_id"]
+        or art_context["uid"] != prep_context["uid"]
+    ):
+        return jsonify({"success": False, "error": "Staff facility authorization mismatch."}), 403
+    if not verify_qr_dual_csrf():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+
+    if not request.is_json:
+        return jsonify({"success": False, "error": "JSON request required."}), 415
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload.keys()) != {"uics"}:
+        return jsonify({"success": False, "error": "Invalid QR generation request."}), 400
+
+    raw_uics = payload.get("uics")
+    if not isinstance(raw_uics, list) or not raw_uics or len(raw_uics) > QR_GENERATION_BATCH_LIMIT:
+        return jsonify({
+            "success": False,
+            "error": f"Select between 1 and {QR_GENERATION_BATCH_LIMIT} clients per batch.",
+        }), 400
+
+    normalized_uics = []
+    for raw_uic in raw_uics:
+        uic = art_normalize_uic(raw_uic)
+        if not uic or prep_normalize_uic(raw_uic) != uic:
+            return jsonify({"success": False, "error": "One or more client identifiers are invalid."}), 400
+        if uic not in normalized_uics:
+            normalized_uics.append(uic)
+
+    try:
+        import base64
+        import qrcode
+        import qrcode.image.svg
+
+        facility_id = art_context["facility_id"]
+        db = art_get_tenant_db(facility_id)
+        uic_map, uic_issues, art_records, prep_records, code_uics = qr_collect_generation_indexes(
+            db, facility_id
+        )
+
+        labels = []
+        skipped = []
+        for uic in normalized_uics:
+            if uic in uic_issues:
+                skipped.append({"uic": uic, "reason": uic_issues[uic]})
+                continue
+
+            source_records = uic_map.get(uic, [])
+            if not source_records:
+                skipped.append({"uic": uic, "reason": "No eligible active ART or PrEP record was found."})
+                continue
+
+            programs = [item["program"] for item in source_records]
+            if len(programs) != len(set(programs)):
+                skipped.append({"uic": uic, "reason": "Multiple records exist for this client and program."})
+                continue
+
+            client_codes = {item["client_code"].casefold() for item in source_records}
+            if len(client_codes) != 1:
+                skipped.append({"uic": uic, "reason": "ART and PrEP records have different client codes; manual reconciliation is required."})
+                continue
+
+            client_code = source_records[0]["client_code"]
+            valid_mapping, mapping_problem = qr_validate_generation_mapping(
+                client_code, uic, source_records, art_records, prep_records, code_uics
+            )
+            if not valid_mapping:
+                skipped.append({"uic": uic, "reason": mapping_problem or "Client identity validation failed."})
+                continue
+
+            identity, identity_problem = qr_resolve_and_store_identity(
+                db, facility_id, client_code,
+                art_records=art_records, prep_records=prep_records,
+            )
+            if identity_problem or not identity:
+                skipped.append({"uic": uic, "reason": identity_problem or "Unable to create the client identity."})
+                continue
+
+            # Confirm the exact existing scanner resolver maps this cipher back
+            # to the selected active UIC before emitting a printable QR.
+            resolved, resolve_problem = qr_resolve_cipher_to_directory_match(
+                db, facility_id, identity["cipher"]
+            )
+            if resolve_problem or not resolved or resolved.get("uic") != uic:
+                skipped.append({"uic": uic, "reason": resolve_problem or "The generated identity did not resolve to the selected client."})
+                continue
+
+            qr_buffer = io.BytesIO()
+            qr_image = qrcode.make(
+                identity["cipher"],
+                image_factory=qrcode.image.svg.SvgPathImage,
+                box_size=8,
+                border=4,
+            )
+            qr_image.save(qr_buffer)
+            qr_data_uri = "data:image/svg+xml;base64," + base64.b64encode(
+                qr_buffer.getvalue()
+            ).decode("ascii")
+
+            # Server-only audit: keyed UIC index, never raw UIC/client code/name/cipher.
+            audit_ref = db.collection("qr_audit_logs").document()
+            audit_ref.set({
+                "event_id": audit_ref.id,
+                "action": "QR_LABEL_GENERATED",
+                "facility_id": facility_id,
+                "staff_uid": art_context["uid"],
+                "uic_bidx": blind_index(facility_id, "uic", uic),
+                "timestamp": firestore.SERVER_TIMESTAMP,
+            })
+
+            # The authorized browser already has the directory's display name;
+            # only UIC (for label selection) and the QR image are returned.
+            labels.append({"uic": uic, "qr_data_uri": qr_data_uri})
+
+        response = jsonify({
+            "success": True,
+            "generated_count": len(labels),
+            "skipped_count": len(skipped),
+            "labels": labels,
+            "skipped": skipped,
+        })
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response, 200
+
+    except Exception:
+        app.logger.exception("QR client label generation failed")
+        return jsonify({"success": False, "error": "Unable to generate client QR labels."}), 503
+
+
+# =========================================================
 # SECURE PHONE-TO-LAPTOP QR SCANNER PAIRING
 # Pairing tokens are 256-bit, short-lived bearer capabilities.
 # The raw token is carried only in a URL fragment (never sent in HTTP logs).
