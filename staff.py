@@ -4808,6 +4808,189 @@ def qr_identity_lookup(cipher):
 # END SHARED CLIENT IDENTITY / QR CIPHER ENGINE
 # =========================================================
 
+
+# =========================================================
+# UNIFIED CLIENT DIRECTORY — ADDITIVE ROUTE ONLY
+# Existing ART/PrEP authorization helpers remain unchanged.
+# =========================================================
+
+@app.route("/api/client-directory", methods=["GET"])
+def unified_client_directory():
+    # Both existing program authorization checks must pass.
+    # This preserves the current ART and PrEP role/facility policies.
+    art_context, art_error = get_art_staff_context()
+    if art_error:
+        return art_error
+
+    prep_context, prep_error = get_prep_staff_context()
+    if prep_error:
+        return prep_error
+
+    facility_id = art_context["facility_id"]
+    if facility_id != prep_context["facility_id"]:
+        return jsonify({
+            "success": False,
+            "error": "Staff facility authorization mismatch."
+        }), 403
+
+    try:
+        from datetime import date, datetime, timezone
+
+        def _directory_date(value):
+            if isinstance(value, datetime):
+                return value.date()
+            if isinstance(value, date):
+                return value
+            if not isinstance(value, str):
+                return None
+
+            raw = value.strip()
+            if not raw:
+                return None
+
+            # Accept common values already used in client demographic forms.
+            for fmt in (
+                "%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y",
+                "%m-%d-%Y", "%d-%m-%Y", "%Y/%m/%d"
+            ):
+                try:
+                    return datetime.strptime(raw, fmt).date()
+                except ValueError:
+                    continue
+
+            try:
+                return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+            except ValueError:
+                return None
+
+        def _directory_age(birthday):
+            birth_date = _directory_date(birthday)
+            if not birth_date:
+                return None
+            today = datetime.now(timezone.utc).date()
+            if birth_date > today:
+                return None
+            return today.year - birth_date.year - (
+                (today.month, today.day) < (birth_date.month, birth_date.day)
+            )
+
+        def _directory_name(demographics):
+            parts = [
+                demographics.get("firstName"),
+                demographics.get("middleName"),
+                demographics.get("lastName"),
+                demographics.get("suffix"),
+            ]
+            return " ".join(
+                str(part).strip()
+                for part in parts
+                if part is not None and str(part).strip()
+            )
+
+        # Read and decrypt only on the server. Never return registry/history
+        # payloads or other clinical fields to the directory browser.
+        art_db = art_get_tenant_db(facility_id)
+        prep_db = prep_get_tenant_db(facility_id)
+
+        merged = {}
+
+        def _add_program_records(db, program, registry_collection, demo_collection):
+            registry_docs = list(db.collection(registry_collection).stream())
+            demographic_docs = {
+                snap.id: clinical_decode(
+                    facility_id, snap, program, demo_collection
+                )
+                for snap in db.collection(demo_collection).stream()
+            }
+
+            normalizer = art_normalize_uic if program == "ART" else prep_normalize_uic
+
+            for snap in registry_docs:
+                registry = clinical_decode(
+                    facility_id, snap, program, registry_collection
+                )
+                if registry.get("isArchived", False) is True:
+                    continue
+
+                demographics = demographic_docs.get(snap.id, {})
+                if demographics.get("isArchived", False) is True:
+                    continue
+
+                uic = normalizer(registry.get("uic"))
+                if not uic:
+                    raise DataEncryptionError(
+                        f"Encrypted {program} record has a missing or invalid UIC."
+                    )
+
+                item = merged.setdefault(uic, {
+                    "uic": uic,
+                    "name": "",
+                    "birthday": None,
+                    "age": None,
+                    "sex": "",
+                    "has_art": False,
+                    "has_prep": False,
+                    "programs": [],
+                })
+
+                # Prefer ART demographics when both program records exist;
+                # otherwise use the first available demographic record.
+                if not item["name"] or program == "ART":
+                    item["name"] = _directory_name(demographics)
+                    item["birthday"] = demographics.get("bday")
+                    item["age"] = _directory_age(demographics.get("bday"))
+                    item["sex"] = str(demographics.get("sex") or "").strip()
+
+                if program == "ART":
+                    item["has_art"] = True
+                else:
+                    item["has_prep"] = True
+
+        _add_program_records(
+            art_db, "ART", "clients_registry", "clients_demographics"
+        )
+        _add_program_records(
+            prep_db, "PREP", "prep_registry", "prep_demographics"
+        )
+
+        records = []
+        for item in merged.values():
+            item["programs"] = [
+                program for program, present in (
+                    ("ART", item["has_art"]),
+                    ("PrEP", item["has_prep"]),
+                ) if present
+            ]
+            records.append(item)
+
+        records.sort(key=lambda item: (
+            (item.get("name") or "").casefold(),
+            item.get("uic") or ""
+        ))
+
+        response = jsonify({
+            "success": True,
+            "facility_id": facility_id,
+            "count": len(records),
+            "records": records,
+        })
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response, 200
+
+    except Exception as directory_error:
+        app.logger.exception(
+            "UNIFIED CLIENT DIRECTORY LOAD FAILED | facility=%s | error_type=%s",
+            facility_id, type(directory_error).__name__
+        )
+        return jsonify({
+            "success": False,
+            "error": "Unable to load the client directory. Please try again."
+        }), 503
+
+
+
 # =========================================================
 # RUN
 # =========================================================
