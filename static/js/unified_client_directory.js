@@ -1,4 +1,4 @@
-<script>
+
 /*
  * UNIFIED CLIENT DIRECTORY
  * Additive JavaScript only.
@@ -772,4 +772,3 @@
     }
 
 })();
-</script>
