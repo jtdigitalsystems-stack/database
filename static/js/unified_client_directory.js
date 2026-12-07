@@ -27,7 +27,8 @@
         window.location.pathname
     );
 
-    const currentProgram = isPrepPage ? 'PREP' : 'ART';
+    const isArtPage = /(?:\/dashboard|\/dbv3\.html)\/?$/i.test(window.location.pathname);
+    const currentProgram = isPrepPage ? 'PREP' : (isArtPage ? 'ART' : null);
 
     const state = {
         records: [],
@@ -549,6 +550,7 @@
 
         rows.forEach(record => {
             const tr = el('tr');
+            tr.dataset.uic = String(record.uic || '');
 
             [
                 record.name || '—',
@@ -753,6 +755,65 @@
     }
 
     // --------------------------------------------------
+    // QR SCANNER INTEGRATION API
+    // A resolved UIC is used only to select the matching directory row.
+    // The serial code and QR cipher are never exposed to this browser code.
+    // --------------------------------------------------
+
+    async function selectClientByUic(rawUic) {
+        const uic = String(rawUic || '').trim().toUpperCase();
+        if (!UIC_PATTERN.test(uic)) {
+            window.alert('The scanned client match is invalid.');
+            return false;
+        }
+
+        if (!state.loaded && !state.loading) {
+            await loadDirectory();
+        } else if (state.loading) {
+            // Wait for the active directory request without adding another fetch.
+            for (let attempt = 0; attempt < 40 && state.loading; attempt++) {
+                await new Promise(resolve => window.setTimeout(resolve, 150));
+            }
+        }
+
+        const record = state.records.find(item =>
+            String(item.uic || '').trim().toUpperCase() === uic
+        );
+        if (!record) {
+            window.alert('The QR code was resolved, but no matching client appears in your authorized directory.');
+            return false;
+        }
+
+        state.query = uic.toLowerCase();
+        openDirectory();
+        renderRows();
+
+        const row = Array.from(document.querySelectorAll('#ucd-table-body tr'))
+            .find(item => item.dataset.uic === record.uic);
+        if (row) {
+            row.style.outline = '3px solid #0f766e';
+            row.style.background = '#f0fdfa';
+            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        const status = document.getElementById('ucd-status');
+        if (status) status.textContent = 'QR match found — choose the authorized ART or PrEP record.';
+        return true;
+    }
+
+    window.UnifiedClientDirectory = {
+        selectByUic: selectClientByUic,
+        refresh: async () => {
+            state.loaded = false;
+            state.records = [];
+            await loadDirectory();
+        }
+    };
+
+    window.addEventListener('unified-client-directory:select', event => {
+        selectClientByUic(event.detail && event.detail.uic);
+    });
+
+    // --------------------------------------------------
     // INITIALIZATION
     // --------------------------------------------------
 
@@ -772,3 +833,4 @@
     }
 
 })();
+    

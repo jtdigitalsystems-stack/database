@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Secure Client QR Scan</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#0f172a;color:#f8fafc;font:16px system-ui,Arial,sans-serif}
+    main{max-width:520px;margin:0 auto;padding:18px}.card{background:#1e293b;border:1px solid #334155;border-radius:16px;padding:20px}
+    h1{font-size:23px;margin:0 0 8px}.muted{color:#cbd5e1;font-size:14px;line-height:1.5}#reader{width:100%;overflow:hidden;border-radius:12px;background:#0b1220;margin-top:14px}
+    button{width:100%;padding:14px;border:0;border-radius:10px;background:#14b8a6;color:#042f2e;font-weight:800;font-size:16px;margin-top:12px}
+    button.secondary{background:#334155;color:#fff}.status{padding:11px;border-radius:10px;background:#334155;margin:12px 0;line-height:1.45}
+  </style>
+</head>
+<body>
+<main><section class="card">
+  <h1>Client QR Scanner</h1>
+  <p class="muted">This phone is temporarily paired with an authenticated staff scanner. Scan one client QR code. The QR value is sent securely to the server for matching; it is not displayed or saved on this phone.</p>
+  <div id="connection" class="status">Checking secure pairing…</div>
+  <div id="reader"><video id="camera" playsinline muted></video></div>
+  <button id="startBtn" type="button" disabled>Start camera</button>
+  <button id="stopBtn" class="secondary" type="button" hidden>Stop camera</button>
+  <p id="feedback" class="muted" aria-live="polite"></p>
+</section></main>
+<script>
+(() => {
+  'use strict';
+  // The bearer token is carried in the QR URL fragment, which browsers do not
+  // send to the web server. Remove it from the visible history immediately.
+  const pairToken = String(window.location.hash || '').slice(1);
+  window.history.replaceState(null, '', window.location.pathname);
+  const connection = document.getElementById('connection');
+  const feedback = document.getElementById('feedback');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  let stream = null;
+  let scanning = false;
+  let busy = false;
+  let detector = null;
+
+  if (!/^[A-Za-z0-9_-]{40,64}$/.test(pairToken)) {
+    connection.textContent = 'Invalid or expired pairing. Scan a fresh pairing QR from the staff laptop.';
+    return;
+  }
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost') {
+    connection.textContent = 'A secure HTTPS connection is required for camera access.';
+    return;
+  }
+  connection.textContent = 'Pairing token received. Ready to scan.';
+  startBtn.disabled = false;
+
+  async function onScan(decodedText) {
+    if (busy) return;
+    const cipher = String(decodedText || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(cipher)) {
+      feedback.textContent = 'This QR format is not recognized.';
+      return;
+    }
+    busy = true;
+    startBtn.disabled = true;
+    feedback.textContent = 'Checking QR with the secure client directory…';
+    try {
+      const response = await fetch('/api/qr/scan/submit', {
+        method:'POST', credentials:'omit', cache:'no-store',
+        headers:{'Content-Type':'application/json','Accept':'application/json'},
+        body:JSON.stringify({pair_token:pairToken, cipher})
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) throw new Error(payload.error || 'QR could not be matched.');
+      feedback.textContent = 'Client matched. You can return to the staff laptop now.';
+      connection.textContent = 'Scan completed. This pairing is now closed.';
+      if (scanner && scanner.isScanning) await scanner.stop();
+      stopBtn.hidden = true;
+    } catch (error) {
+      feedback.textContent = error.message || 'Unable to process this QR code.';
+      busy = false;
+      startBtn.disabled = false;
+    }
+  }
+
+  async function scanLoop() {
+    if (!scanning || busy || !detector) return;
+    const video = document.getElementById('camera');
+    try {
+      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        const results = await detector.detect(video);
+        if (results.length) {
+          await onScan(results[0].rawValue);
+          return;
+        }
+      }
+    } catch (_) {
+      // Ignore transient frame decode errors; continue scanning.
+    }
+    if (scanning && !busy) window.setTimeout(scanLoop, 180);
+  }
+
+  async function startCamera() {
+    if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+      feedback.textContent = 'This browser does not support the built-in QR scanner. Please open the pairing link in an up-to-date Chrome browser on Android.';
+      return;
+    }
+    try {
+      const formats = await BarcodeDetector.getSupportedFormats();
+      if (!formats.includes('qr_code')) throw new Error('QR scanning is not supported by this browser.');
+      detector = new BarcodeDetector({formats:['qr_code']});
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio:false,
+        video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}}
+      });
+      const video = document.getElementById('camera');
+      video.srcObject = stream;
+      await video.play();
+      scanning = true;
+      startBtn.hidden = true;
+      stopBtn.hidden = false;
+      feedback.textContent = 'Camera active. Aim at the client QR code.';
+      scanLoop();
+    } catch (error) {
+      feedback.textContent = 'Unable to start camera: ' + (error.message || error);
+      stopCamera();
+    }
+  }
+
+  async function stopCamera() {
+    scanning = false;
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      stream = null;
+    }
+    const video = document.getElementById('camera');
+    if (video) video.srcObject = null;
+    startBtn.hidden = false;
+    startBtn.disabled = busy;
+    stopBtn.hidden = true;
+  }
+  startBtn.addEventListener('click', startCamera);
+  stopBtn.addEventListener('click', stopCamera);
+})();
+</script>
+</body>
+</html>

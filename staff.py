@@ -4701,6 +4701,23 @@ def qr_resolve_and_store_identity(
     }, None
 
 
+@app.route("/qr-scanner", methods=["GET"])
+def qr_scanner_page():
+    """Authenticated laptop page for short-lived phone QR pairing."""
+    art_context, art_error = get_art_staff_context()
+    if art_error:
+        return redirect(url_for("login_page")) if getattr(art_error, "status_code", None) == 401 else art_error
+    prep_context, prep_error = get_prep_staff_context()
+    if prep_error:
+        return prep_error
+    if art_context["facility_id"] != prep_context["facility_id"]:
+        return jsonify({"success": False, "error": "Staff facility authorization mismatch."}), 403
+    response = app.make_response(render_template("qr_scanner.html"))
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+
 @app.route("/api/qr/identity/backfill", methods=["POST"])
 def qr_identity_backfill():
     """Backfill shared identities for existing clients in this facility."""
@@ -4813,6 +4830,289 @@ def qr_identity_lookup(cipher):
 # UNIFIED CLIENT DIRECTORY — ADDITIVE ROUTE ONLY
 # Existing ART/PrEP authorization helpers remain unchanged.
 # =========================================================
+
+# =========================================================
+# SECURE PHONE-TO-LAPTOP QR SCANNER PAIRING
+# Pairing tokens are 256-bit, short-lived bearer capabilities.
+# The raw token is carried only in a URL fragment (never sent in HTTP logs).
+# =========================================================
+
+QR_PAIRING_COLLECTION = "qr_scan_pairings"
+QR_PAIRING_INDEX_COLLECTION = "qr_scan_pairing_index"
+QR_PAIRING_TTL_SECONDS = 300
+
+
+def verify_qr_dual_csrf():
+    """Verify both existing program CSRF tokens without changing either helper."""
+    expected_art = str(session.get(ART_CSRF_SESSION_KEY, ""))
+    expected_prep = str(session.get(PREP_CSRF_SESSION_KEY, ""))
+    supplied_art = str(request.headers.get("X-CSRF-Token", "")).strip()
+    supplied_prep = str(request.headers.get("X-CSRF-Token-Prep", "")).strip()
+    return bool(
+        expected_art and expected_prep and supplied_art and supplied_prep
+        and hmac.compare_digest(expected_art, supplied_art)
+        and hmac.compare_digest(expected_prep, supplied_prep)
+    )
+
+
+def qr_pairing_digest(token):
+    return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+
+def qr_resolve_cipher_to_directory_match(db, facility_id, cipher):
+    """Resolve QR cipher -> generated_serial_code -> one active UIC, server-side."""
+    cipher = str(cipher or "").strip()
+    if not cipher or len(cipher) > 150 or not re.fullmatch(r"[A-Za-z0-9_-]+", cipher):
+        return None, "Invalid QR code."
+
+    identity_snapshot = db.collection(QR_IDENTITY_COLLECTION).document(cipher).get()
+    if not identity_snapshot.exists:
+        return None, "QR code was not found."
+
+    identity = identity_snapshot.to_dict() or {}
+    if identity.get("facility_id") != facility_id:
+        return None, "QR code was not found."
+
+    client_code = str(decrypt_value(facility_id, identity.get("client_code_enc")) or "").strip()
+    if not client_code or client_code == "---":
+        return None, "QR identity is incomplete."
+
+    matches = []
+    program_specs = (
+        ("ART", "clients_registry", "clients_demographics", "art_document_id", art_normalize_uic),
+        ("PREP", "prep_registry", "prep_demographics", "prep_document_id", prep_normalize_uic),
+    )
+
+    for program, registry_name, demo_name, id_field, normalizer in program_specs:
+        document_key = str(identity.get(id_field) or "").strip()
+        if not document_key:
+            continue
+
+        registry_snapshot = db.collection(registry_name).document(document_key).get()
+        demo_snapshot = db.collection(demo_name).document(document_key).get()
+        if not registry_snapshot.exists or not demo_snapshot.exists:
+            return None, "The linked client record is incomplete."
+
+        registry = clinical_decode(facility_id, registry_snapshot, program, registry_name)
+        demographics = clinical_decode(facility_id, demo_snapshot, program, demo_name)
+        registry_code = str(registry.get("generated_serial_code") or "").strip()
+        demo_code = str(demographics.get("generated_serial_code") or "").strip()
+        if not any(code and code.casefold() == client_code.casefold() for code in (registry_code, demo_code)):
+            return None, "The QR identity does not match its linked record."
+        if registry.get("isArchived", False) is True or demographics.get("isArchived", False) is True:
+            continue
+
+        uic = normalizer(registry.get("uic") or demographics.get("uic"))
+        if not uic:
+            return None, "The linked client record has no valid identifier."
+        matches.append({"uic": uic, "program": program})
+
+    if not matches:
+        return None, "No active client record was found for this QR code."
+
+    unique_uics = {item["uic"] for item in matches}
+    if len(unique_uics) != 1:
+        return None, "The QR code matches conflicting client records. Please contact your administrator."
+
+    return {
+        "uic": next(iter(unique_uics)),
+        "programs": sorted({item["program"] for item in matches}),
+    }, None
+
+
+@app.route("/api/qr/pairing/create", methods=["POST"])
+@rate_limit_auth("qr_pair_create", 10, 60)
+def qr_pairing_create():
+    art_context, art_error = get_art_staff_context()
+    if art_error:
+        return art_error
+    prep_context, prep_error = get_prep_staff_context()
+    if prep_error:
+        return prep_error
+    if art_context["facility_id"] != prep_context["facility_id"]:
+        return jsonify({"success": False, "error": "Staff facility authorization mismatch."}), 403
+    if not verify_qr_dual_csrf():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+
+    try:
+        facility_id = art_context["facility_id"]
+        db = art_get_tenant_db(facility_id)
+        token = secrets.token_urlsafe(32)
+        token_hash = qr_pairing_digest(token)
+        now = int(time.time())
+        pairing_data = {
+            "facility_id": facility_id,
+            "staff_uid": art_context["uid"],
+            "created_at": now,
+            "expires_at": now + QR_PAIRING_TTL_SECONDS,
+            "expires_at_at": datetime.fromtimestamp(now + QR_PAIRING_TTL_SECONDS, tz=timezone.utc),
+            "status": "pending",
+        }
+        db.collection(QR_PAIRING_COLLECTION).document(token_hash).set(pairing_data)
+        if mother_db is None:
+            db.collection(QR_PAIRING_COLLECTION).document(token_hash).delete()
+            raise RuntimeError("Pairing index service is unavailable.")
+        mother_db.collection(QR_PAIRING_INDEX_COLLECTION).document(token_hash).set({
+            "facility_id": facility_id,
+            "staff_uid": art_context["uid"],
+            "expires_at": now + QR_PAIRING_TTL_SECONDS,
+            "expires_at_at": datetime.fromtimestamp(now + QR_PAIRING_TTL_SECONDS, tz=timezone.utc),
+        })
+        phone_url = request.url_root.rstrip("/") + url_for("qr_phone_scanner_page") + "#" + token
+        # Generate the pairing QR on the server; no third-party QR script runs
+        # in the authenticated laptop page.
+        import base64
+        import qrcode
+        import qrcode.image.svg
+        qr_buffer = io.BytesIO()
+        qr_image = qrcode.make(
+            phone_url,
+            image_factory=qrcode.image.svg.SvgPathImage,
+            box_size=8,
+            border=4,
+        )
+        qr_image.save(qr_buffer)
+        qr_data_uri = "data:image/svg+xml;base64," + base64.b64encode(qr_buffer.getvalue()).decode("ascii")
+        response = jsonify({"success": True, "phone_url": phone_url, "qr_data_uri": qr_data_uri, "expires_in": QR_PAIRING_TTL_SECONDS})
+        response.headers["Cache-Control"] = "no-store"
+        return response, 200
+    except Exception:
+        app.logger.exception("QR pairing creation failed")
+        return jsonify({"success": False, "error": "Unable to create a secure scanner session."}), 503
+
+
+@app.route("/qr-scan/phone", methods=["GET"])
+def qr_phone_scanner_page():
+    """Phone scanner page; pairing capability is supplied only in URL fragment."""
+    response = app.make_response(render_template("qr_phone_scanner.html"))
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    return response
+
+
+@app.route("/api/qr/scan/submit", methods=["POST"])
+@rate_limit_auth("qr_scan_submit", 20, 60)
+def qr_scan_submit():
+    # This endpoint is intentionally accessible to the paired phone without a
+    # staff cookie. The high-entropy, five-minute, single-use token is its
+    # narrowly scoped capability; no client identifier is accepted in a URL.
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Invalid request."}), 415
+    payload = request.get_json(silent=True) or {}
+    token = str(payload.get("pair_token") or "").strip()
+    cipher = str(payload.get("cipher") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{40,64}", token) or not re.fullmatch(r"[A-Za-z0-9_-]{1,150}", cipher):
+        return jsonify({"success": False, "error": "Invalid or expired scanner session."}), 400
+
+    token_hash = qr_pairing_digest(token)
+    try:
+        # The mother database contains only a short-lived pairing index; all
+        # client identity and clinical data remain in the facility tenant DB.
+        if mother_db is None:
+            return jsonify({"success": False, "error": "Scanner service unavailable."}), 503
+        index_ref = mother_db.collection(QR_PAIRING_INDEX_COLLECTION).document(token_hash)
+        index_snapshot = index_ref.get()
+        if not index_snapshot.exists:
+            return jsonify({"success": False, "error": "Invalid or expired scanner session."}), 404
+        index_data = index_snapshot.to_dict() or {}
+        facility_id = str(index_data.get("facility_id") or "").strip()
+        if (not facility_id or facility_id.lower() == "master"
+                or int(index_data.get("expires_at") or 0) < int(time.time())):
+            index_ref.delete()
+            return jsonify({"success": False, "error": "Invalid or expired scanner session."}), 410
+        db = art_get_tenant_db(facility_id)
+        pairing_snapshot = db.collection(QR_PAIRING_COLLECTION).document(token_hash).get()
+        if not pairing_snapshot.exists:
+            index_ref.delete()
+            return jsonify({"success": False, "error": "Invalid or expired scanner session."}), 404
+        pairing = pairing_snapshot.to_dict() or {}
+        now = int(time.time())
+        if (pairing.get("facility_id") != facility_id
+                or pairing.get("staff_uid") != str(index_data.get("staff_uid") or "")
+                or pairing.get("status") != "pending"
+                or int(pairing.get("expires_at") or 0) < now):
+            return jsonify({"success": False, "error": "Invalid or expired scanner session."}), 410
+
+        match, problem = qr_resolve_cipher_to_directory_match(db, facility_id, cipher)
+        if problem:
+            return jsonify({"success": False, "error": problem}), 404
+
+        pairing_ref = db.collection(QR_PAIRING_COLLECTION).document(token_hash)
+        transaction = db.transaction()
+
+        @firestore.transactional
+        def complete_pairing(txn):
+            current = pairing_ref.get(transaction=txn)
+            current_data = current.to_dict() or {}
+            if (not current.exists or current_data.get("status") != "pending"
+                    or int(current_data.get("expires_at") or 0) < int(time.time())):
+                raise ValueError("Scanner session is no longer available.")
+            txn.update(pairing_ref, {
+                "status": "completed",
+                "uic_enc": encrypt_value(facility_id, match["uic"]),
+                "programs": match["programs"],
+                "completed_at": int(time.time()),
+            })
+
+        complete_pairing(transaction)
+        index_ref.set({"status": "completed"}, merge=True)
+        return jsonify({"success": True, "message": "Client matched. Check the laptop screen."}), 200
+    except ValueError:
+        return jsonify({"success": False, "error": "Scanner session has already been used or expired."}), 410
+    except Exception:
+        app.logger.exception("QR scan submission failed")
+        return jsonify({"success": False, "error": "Unable to process this QR code."}), 503
+
+
+@app.route("/api/qr/pairing/poll", methods=["POST"])
+@rate_limit_auth("qr_pair_poll", 60, 60)
+def qr_pairing_poll():
+    art_context, art_error = get_art_staff_context()
+    if art_error:
+        return art_error
+    prep_context, prep_error = get_prep_staff_context()
+    if prep_error:
+        return prep_error
+    if art_context["facility_id"] != prep_context["facility_id"]:
+        return jsonify({"success": False, "error": "Staff facility authorization mismatch."}), 403
+    if not verify_qr_dual_csrf():
+        return jsonify({"success": False, "error": "CSRF validation failed."}), 403
+
+    payload = request.get_json(silent=True) or {}
+    token = str(payload.get("pair_token") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{40,64}", token):
+        return jsonify({"success": False, "error": "Invalid scanner session."}), 400
+    try:
+        facility_id = art_context["facility_id"]
+        db = art_get_tenant_db(facility_id)
+        pairing_ref = db.collection(QR_PAIRING_COLLECTION).document(qr_pairing_digest(token))
+        pairing_snapshot = pairing_ref.get()
+        if not pairing_snapshot.exists:
+            return jsonify({"success": False, "error": "Scanner session expired."}), 410
+        pairing = pairing_snapshot.to_dict() or {}
+        if (pairing.get("facility_id") != facility_id or pairing.get("staff_uid") != art_context["uid"]):
+            return jsonify({"success": False, "error": "Scanner session is not available."}), 403
+        if int(pairing.get("expires_at") or 0) < int(time.time()):
+            pairing_ref.delete()
+            if mother_db is not None:
+                mother_db.collection(QR_PAIRING_INDEX_COLLECTION).document(qr_pairing_digest(token)).delete()
+            return jsonify({"success": False, "error": "Scanner session expired."}), 410
+        if pairing.get("status") != "completed":
+            return jsonify({"success": True, "status": "pending"}), 200
+
+        uic = str(decrypt_value(facility_id, pairing.get("uic_enc")) or "").strip()
+        programs = pairing.get("programs") if isinstance(pairing.get("programs"), list) else []
+        pairing_ref.delete()
+        if mother_db is not None:
+            mother_db.collection(QR_PAIRING_INDEX_COLLECTION).document(qr_pairing_digest(token)).delete()
+        response = jsonify({"success": True, "status": "completed", "uic": uic, "programs": programs})
+        response.headers["Cache-Control"] = "no-store"
+        return response, 200
+    except Exception:
+        app.logger.exception("QR pairing poll failed")
+        return jsonify({"success": False, "error": "Unable to check scanner session."}), 503
+
 
 @app.route("/api/client-directory", methods=["GET"])
 def unified_client_directory():
