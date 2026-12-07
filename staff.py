@@ -2022,6 +2022,20 @@ def art_audit(db, context, action, uic=None):
 def art_dashboard_page():
     return render_template("dbv3.html")
 
+@app.route("/qr-directory", methods=["GET"])
+@staff_required
+def qr_directory_page():
+    response = app.make_response(
+        render_template("qr_directory.html")
+    )
+    response.headers["Cache-Control"] = (
+        "no-store, no-cache, must-revalidate, max-age=0"
+    )
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    return response
+
 
 @app.route("/api/art/csrf-token", methods=["GET"])
 def art_csrf_token():
