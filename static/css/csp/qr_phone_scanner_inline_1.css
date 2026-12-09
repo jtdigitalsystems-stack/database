@@ -1,0 +1,8 @@
+/* Extracted from templates/qr_phone_scanner.html; cascade position preserved. */
+
+    *{box-sizing:border-box}body{margin:0;background:#0f172a;color:#f8fafc;font:16px system-ui,Arial,sans-serif}
+    main{max-width:520px;margin:0 auto;padding:18px}.card{background:#1e293b;border:1px solid #334155;border-radius:16px;padding:20px}
+    h1{font-size:23px;margin:0 0 8px}.muted{color:#cbd5e1;font-size:14px;line-height:1.5}#reader{width:100%;overflow:hidden;border-radius:12px;background:#0b1220;margin-top:14px}
+    button{width:100%;padding:14px;border:0;border-radius:10px;background:#14b8a6;color:#042f2e;font-weight:800;font-size:16px;margin-top:12px}
+    button.secondary{background:#334155;color:#fff}.status{padding:11px;border-radius:10px;background:#334155;margin:12px 0;line-height:1.45}
+  

@@ -9,20 +9,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
 
-    <style>
-        html, body { min-height: 100%; }
-        body { margin: 0; }
-        #qr-directory-layout { min-height: 0; }
-        #qr-directory-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-        #qr-directory-main > #ucd-backdrop { flex: 1; min-height: 0; }
-        #qr-directory-main #ucd-panel { min-height: 0; }
-        #qr-directory-main #ucd-table-wrap { min-height: 0; }
-        #qr-pair-image { display: block; width: min(100%, 240px); height: auto; margin: 0 auto; }
-        @media (max-width: 1023px) {
-            #qr-directory-main { min-height: 680px; }
-            #qr-directory-main #ucd-panel { min-height: 680px; }
-        }
-    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/csp/qr_directory_inline_1.css') }}">
 </head>
 
 <body class="qr-directory-page bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
@@ -143,10 +130,6 @@
 
     <script defer src="{{ url_for('static', filename='js/qr_directory.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/qr_directory_pairing.js') }}"></script>
-    <script>
-        document.addEventListener('DOMContentLoaded', () => {
-            if (window.lucide) window.lucide.createIcons();
-        });
-    </script>
+    <script src="{{ url_for('static', filename='js/csp/qr_directory_inline_1.js') }}"></script>
 </body>
 </html>

@@ -1,0 +1,14 @@
+html { scroll-behavior: smooth; }
+  .hub-main { width: min(100% - 2rem, 1180px); margin-inline: auto; }
+  .hub-card { min-height: 148px; }
+  #due-refill-panel { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 1000; width: min(390px, calc(100vw - 2rem)); max-height: calc(100vh - 2.5rem); display: flex; flex-direction: column; }
+  #due-panel-toggle { padding: .8rem 1rem; flex-shrink: 0; }
+  #due-panel-content { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  #due-panel-content.hidden { display: none; }
+  #due-client-list { overflow-y: auto; overscroll-behavior: contain; max-height: min(52vh, 460px); }
+  #due-client-list > * { padding: .7rem .9rem !important; }
+  #due-client-list .text-\[10px\] { font-size: 9px; }
+  @media (max-width: 640px) {
+    #due-refill-panel { right: .65rem; bottom: .65rem; width: calc(100vw - 1.3rem); }
+    #due-client-list { max-height: 42vh; }
+  }

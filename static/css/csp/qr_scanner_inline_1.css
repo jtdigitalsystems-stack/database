@@ -1,0 +1,11 @@
+/* Extracted from templates/qr_scanner.html; cascade position preserved. */
+
+    *{box-sizing:border-box}body{margin:0;background:#f1f5f9;color:#0f172a;font:15px system-ui,Arial,sans-serif}
+    main{max-width:900px;margin:32px auto;padding:18px}.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 10px 30px #0f172a0d}
+    h1{margin:0 0 8px;font-size:25px}.muted{color:#64748b;line-height:1.5}.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:22px}
+    #pairQr{min-height:230px;display:flex;align-items:center;justify-content:center;border:1px dashed #cbd5e1;border-radius:12px;padding:12px}
+    .status{padding:12px;border-radius:10px;background:#fef3c7;color:#92400e;font-weight:700;margin-top:14px}.status.ok{background:#dcfce7;color:#166534}.status.err{background:#fee2e2;color:#991b1b}
+    button{border:0;border-radius:9px;padding:11px 15px;background:#0f766e;color:white;font-weight:700;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}
+    .result{margin-top:16px;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px}
+    @media(max-width:680px){main{margin:10px auto;padding:10px}.grid{grid-template-columns:1fr}.card{padding:18px}}
+  

@@ -1,0 +1,15 @@
+/* Extracted from templates/qr_directory.html; cascade position preserved. */
+
+        html, body { min-height: 100%; }
+        body { margin: 0; }
+        #qr-directory-layout { min-height: 0; }
+        #qr-directory-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+        #qr-directory-main > #ucd-backdrop { flex: 1; min-height: 0; }
+        #qr-directory-main #ucd-panel { min-height: 0; }
+        #qr-directory-main #ucd-table-wrap { min-height: 0; }
+        #qr-pair-image { display: block; width: min(100%, 240px); height: auto; margin: 0 auto; }
+        @media (max-width: 1023px) {
+            #qr-directory-main { min-height: 680px; }
+            #qr-directory-main #ucd-panel { min-height: 680px; }
+        }
+    

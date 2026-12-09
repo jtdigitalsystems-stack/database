@@ -62,3 +62,4 @@ desktop/*.blockmap
 /install/
 /--save-dev/
 /-ynpm/
+/dump/

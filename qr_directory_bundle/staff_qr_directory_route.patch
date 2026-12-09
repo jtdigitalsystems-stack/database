@@ -1,0 +1,23 @@
+*** Begin Patch
+*** Update File: staff.py
+@@
+ @app.route("/dashboard", methods=["GET"])
+ @app.route("/dbv3.html", methods=["GET"])
+ @staff_required
+ def art_dashboard_page():
+     return render_template("dbv3.html")
++
++
++@app.route("/qr-directory", methods=["GET"])
++@staff_required
++def qr_directory_page():
++    # The page shell requires an authenticated staff session. Its directory,
++    # pairing, and QR-generation APIs independently enforce ART/PrEP context,
++    # MFA/session validity, facility isolation, role checks, and CSRF.
++    response = app.make_response(render_template("qr_directory.html"))
++    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
++    response.headers["Pragma"] = "no-cache"
++    response.headers["Referrer-Policy"] = "same-origin"
++    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
++    return response
+*** End Patch

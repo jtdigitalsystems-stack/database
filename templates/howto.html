@@ -69,17 +69,6 @@
         Developed by the MNE Team of LAKAN Network 2026. For the use of LAKAN Network only.[cite: 9]
     </footer>
 
-    <script>
-        function printSlidesAsPDF() {
-            const slidesPubUrl = "https://docs.google.com/presentation/d/e/2PACX-1vRaf8doPI6o3umSp24aLiUKord9tdJfOk56JDiUI0T673VFWvDmUwFH2i5e7AAvcr_xQ64TKdnYLfPz/pub?start=false&loop=false";
-            
-            const printWin = window.open(slidesPubUrl, '_blank');
-            if (printWin) {
-                printWin.focus();
-            } else {
-                alert("POPUP BLOCKED: Please enable browser popups to open the printable slide deck.");
-            }
-        }
-    </script>
+    <script src="{{ url_for('static', filename='js/csp/howto_inline_1.js') }}"></script>
 </body>
 </html>
