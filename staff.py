@@ -286,7 +286,7 @@ def run_outbound_tls_diagnostic():
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.set_alpn_protocols(["h2", "http/1.1"])
 
-    app.logger.info("OUTBOUND TLS DIAGNOSTIC STARTED")
+    print("OUTBOUND TLS DIAGNOSTIC STARTED", flush=True)
     for label, hostname in targets:
         try:
             with socket.create_connection((hostname, 443), timeout=8) as raw_socket:
@@ -294,23 +294,23 @@ def run_outbound_tls_diagnostic():
                     certificate = tls_socket.getpeercert()
                     not_after = certificate.get("notAfter", "unavailable")
                     cipher_info = tls_socket.cipher()
-                    app.logger.info(
-                        "OUTBOUND TLS | service=%s | host=%s | version=%s | cipher=%s | alpn=%s | certificate_expires=%s",
-                        label,
-                        hostname,
-                        tls_socket.version(),
-                        cipher_info[0] if cipher_info else "unavailable",
-                        tls_socket.selected_alpn_protocol() or "not_negotiated",
-                        not_after,
+                    print(
+                        "OUTBOUND TLS | "
+                        f"service={label} | host={hostname} | "
+                        f"version={tls_socket.version()} | "
+                        f"cipher={cipher_info[0] if cipher_info else 'unavailable'} | "
+                        f"alpn={tls_socket.selected_alpn_protocol() or 'not_negotiated'} | "
+                        f"certificate_expires={not_after}",
+                        flush=True,
                     )
         except Exception as exc:
-            app.logger.warning(
-                "OUTBOUND TLS FAILED | service=%s | host=%s | error_type=%s",
-                label,
-                hostname,
-                type(exc).__name__,
+            print(
+                "OUTBOUND TLS FAILED | "
+                f"service={label} | host={hostname} | "
+                f"error_type={type(exc).__name__}",
+                flush=True,
             )
-    app.logger.info("OUTBOUND TLS DIAGNOSTIC FINISHED")
+    print("OUTBOUND TLS DIAGNOSTIC FINISHED", flush=True)
 
 
 if os.getenv("RUN_OUTBOUND_TLS_DIAGNOSTIC", "").strip().lower() == "true":
