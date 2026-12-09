@@ -9,8 +9,6 @@ import re
 import io
 import csv
 import requests
-import socket
-import ssl
 
 from datetime import datetime, timezone
 from functools import wraps
@@ -259,71 +257,96 @@ def apply_global_security_headers(response):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+
     if os.getenv("RENDER"):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+
+    # CSP — REPORT ONLY
+    csp_policy = (
+        "default-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'; "
+        "form-action 'self'"
+    )
+
+    response.headers["Content-Security-Policy-Report-Only"] = csp_policy
+
     return response
 
 
-# =========================================================
-# TEMPORARY OUTBOUND TLS DIAGNOSTIC (NO DATA / NO CREDENTIALS)
-# =========================================================
-# Enable temporarily in the Render environment:
-# RUN_OUTBOUND_TLS_DIAGNOSTIC=true
-#
-# This performs TLS handshakes only. It does not read/write Firestore,
-# send email, invoke Apps Script, or access client records.
-# Remove this block and the environment variable after collecting logs.
 
-def run_outbound_tls_diagnostic():
-    targets = (
-        ("Firestore endpoint", "firestore.googleapis.com"),
-        ("Resend API endpoint", "api.resend.com"),
-        ("Google Apps Script", "script.google.com"),
-        ("Google Apps Script response host", "script.googleusercontent.com"),
+@app.after_request
+def apply_global_security_headers(response):
+    # Prevent MIME-type sniffing
+    response.headers.setdefault(
+        "X-Content-Type-Options", "nosniff"
     )
 
-    context = ssl.create_default_context()
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.set_alpn_protocols(["h2", "http/1.1"])
+    # Prevent clickjacking
+    response.headers.setdefault(
+        "X-Frame-Options", "DENY"
+    )
 
-    print("OUTBOUND TLS DIAGNOSTIC STARTED", flush=True)
-    for label, hostname in targets:
-        try:
-            with socket.create_connection((hostname, 443), timeout=8) as raw_socket:
-                with context.wrap_socket(raw_socket, server_hostname=hostname) as tls_socket:
-                    certificate = tls_socket.getpeercert()
-                    not_after = certificate.get("notAfter", "unavailable")
-                    cipher_info = tls_socket.cipher()
-                    print(
-                        "OUTBOUND TLS | "
-                        f"service={label} | host={hostname} | "
-                        f"version={tls_socket.version()} | "
-                        f"cipher={cipher_info[0] if cipher_info else 'unavailable'} | "
-                        f"alpn={tls_socket.selected_alpn_protocol() or 'not_negotiated'} | "
-                        f"certificate_expires={not_after}",
-                        flush=True,
-                    )
-        except Exception as exc:
-            print(
-                "OUTBOUND TLS FAILED | "
-                f"service={label} | host={hostname} | "
-                f"error_type={type(exc).__name__}",
-                flush=True,
-            )
-    print("OUTBOUND TLS DIAGNOSTIC FINISHED", flush=True)
+    # Control referrer information
+    response.headers.setdefault(
+        "Referrer-Policy",
+        "strict-origin-when-cross-origin"
+    )
 
+    # Restrict browser permissions
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(self), microphone=(), geolocation=()"
+    )
 
-if os.getenv("RUN_OUTBOUND_TLS_DIAGNOSTIC", "").strip().lower() == "true":
-    run_outbound_tls_diagnostic()
+    # Enable HSTS on Render
+    if os.getenv("RENDER"):
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000"
+        )
+
+    # Content Security Policy — Report-Only Mode
+    # Monitoring only; does not block resources yet.
+    csp_policy = (
+        "default-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'; "
+        "form-action 'self'"
+    )
+
+    response.headers["Content-Security-Policy-Report-Only"] = (
+        csp_policy
+    )
+
+    return response
 
 
 @app.after_request
 def apply_sensitive_api_cache_headers(response):
-    if request.path.startswith(("/api/staff/", "/api/art/", "/api/prep/", "/api/profile/", "/api/users", "/api/provision-user", "/api/update-user", "/api/delete-user", "/api/qr/")):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    # Prevent sensitive API responses from being cached
+    sensitive_api_prefixes = (
+        "/api/staff/",
+        "/api/art/",
+        "/api/prep/",
+        "/api/profile/",
+        "/api/users",
+        "/api/provision-user",
+        "/api/update-user",
+        "/api/delete-user",
+        "/api/qr/"
+    )
+
+    if request.path.startswith(sensitive_api_prefixes):
+        response.headers["Cache-Control"] = (
+            "no-store, no-cache, must-revalidate, max-age=0"
+        )
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
         response.headers["X-Content-Type-Options"] = "nosniff"
+
     return response
 
 
