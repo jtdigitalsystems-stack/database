@@ -9,6 +9,8 @@ import re
 import io
 import csv
 import requests
+import socket
+import ssl
 
 from datetime import datetime, timezone
 from functools import wraps
@@ -260,6 +262,61 @@ def apply_global_security_headers(response):
     if os.getenv("RENDER"):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response
+
+
+
+# =========================================================
+# TEMPORARY OUTBOUND TLS DIAGNOSTIC (NO DATA / NO CREDENTIALS)
+# =========================================================
+# Enable temporarily in Render environment:
+# RUN_OUTBOUND_TLS_DIAGNOSTIC=true
+#
+# This performs TLS handshakes only. It does not read/write Firestore,
+# send email, call Apps Script webhooks, or access client records.
+# Remove this block and the environment variable after the audit.
+
+def run_outbound_tls_diagnostic():
+    targets = (
+        ("Firestore endpoint", "firestore.googleapis.com"),
+        ("Resend API endpoint", "api.resend.com"),
+        ("Google Apps Script", "script.google.com"),
+        ("Google Apps Script response host", "script.googleusercontent.com"),
+    )
+
+    app.logger.info("OUTBOUND TLS DIAGNOSTIC STARTED")
+    for label, hostname in targets:
+        try:
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.set_alpn_protocols(["h2", "http/1.1"])
+
+            with socket.create_connection((hostname, 443), timeout=8) as raw_socket:
+                with context.wrap_socket(raw_socket, server_hostname=hostname) as tls_socket:
+                    cert = tls_socket.getpeercert()
+                    cipher = tls_socket.cipher()
+                    app.logger.info(
+                        "OUTBOUND_TLS status=PASSED service=%s host=%s "
+                        "tls=%s cipher=%s alpn=%s cert_not_after=%s",
+                        label,
+                        hostname,
+                        tls_socket.version(),
+                        cipher[0] if cipher else "unknown",
+                        tls_socket.selected_alpn_protocol() or "not_negotiated",
+                        cert.get("notAfter", "unknown"),
+                    )
+        except Exception as exc:
+            # Log exception class only; avoid leaking connection details or secrets.
+            app.logger.error(
+                "OUTBOUND_TLS status=FAILED service=%s host=%s error_type=%s",
+                label,
+                hostname,
+                type(exc).__name__,
+            )
+    app.logger.info("OUTBOUND TLS DIAGNOSTIC FINISHED")
+
+
+if os.getenv("RUN_OUTBOUND_TLS_DIAGNOSTIC", "").strip().lower() == "true":
+    run_outbound_tls_diagnostic()
 
 
 @app.after_request
