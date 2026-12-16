@@ -5626,7 +5626,7 @@ def apply_data_central_response_hardening(response):
         "form-action 'self'; script-src 'self' 'nonce-" + nonce + "' https://cdn.tailwindcss.com "
         "https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com; "
         "script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com; "
-        "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
+        "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.googleusercontent.com; "
         "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com "
         "https://*.cloudfunctions.net https://identitytoolkit.googleapis.com https://securetoken.googleapis.com "
         "https://firestore.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com "
