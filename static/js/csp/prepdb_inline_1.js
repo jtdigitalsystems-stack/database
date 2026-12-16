@@ -62,7 +62,7 @@
                     }
                 }
 
-                const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+                const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
                 const roleBadge = document.getElementById('user-role-badge');
                 if (roleBadge) {
                     roleBadge.innerText = `Clearance: ${clearance}`;

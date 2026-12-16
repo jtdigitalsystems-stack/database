@@ -5955,7 +5955,9 @@ if __name__ == "__main__":
 
 @app.after_request
 def apply_superadmin_response_hardening(response):
-    if request.path.startswith("/api/"):
+    # Never allow HTML application pages or API responses to be stored by
+    # browsers/shared caches. These pages may expose sensitive operational data.
+    if request.path.startswith("/api/") or response.mimetype == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"

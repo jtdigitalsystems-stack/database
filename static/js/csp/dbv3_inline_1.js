@@ -67,15 +67,7 @@
                     titleLabel.innerText = `${configData.facility_name} • PLHIV Client Registry Logs`;
                 }
             }
-
-            if (configData.facility_id) {
-                localStorage.setItem('facility_id', configData.facility_id);
-            }
-            if (configData.facility_name) {
-                localStorage.setItem('facility_name', configData.facility_name);
-            }
-
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
             const roleBadge = document.getElementById('user-role-badge');
             if (roleBadge) {
                 roleBadge.innerText = `Clearance: ${clearance}`;
@@ -90,7 +82,6 @@
 
             // Accept dashboard deep links for a retention filter or a specific client UIC.
             const deepLinkParams = new URLSearchParams(window.location.search);
-            const requestedUic = deepLinkParams.get('uic');
             const requestedRetention = deepLinkParams.get('filter-retention');
             if (requestedRetention) {
                 const retentionSelect = document.getElementById('filter-retention');
@@ -98,15 +89,6 @@
                 if (retentionSelect && Array.from(retentionSelect.options).some(option => option.value.toLowerCase() === wanted.toLowerCase())) {
                     retentionSelect.value = Array.from(retentionSelect.options).find(option => option.value.toLowerCase() === wanted.toLowerCase()).value;
                     applyActiveRegistryFilters();
-                }
-            }
-            if (requestedUic) {
-                const normalizedUic = requestedUic.trim().toUpperCase();
-                if (normalizedUic) {
-                    window.setTimeout(() => {
-                        if (typeof window.openClientModal === 'function') window.openClientModal(normalizedUic, 'view');
-                        window.history.replaceState({}, document.title, window.location.pathname);
-                    }, 150);
                 }
             }
             if (requestedRetention) window.history.replaceState({}, document.title, window.location.pathname);

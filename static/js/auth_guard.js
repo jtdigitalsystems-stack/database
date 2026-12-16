@@ -6,7 +6,7 @@
  *
  * SECURITY:
  * - Flask /api/staff/me is the authorization source.
- * - localStorage is UI metadata only.
+ * - sessionStorage is UI metadata only.
  * - No direct Firestore access.
  * - All authenticated staff roles can access /facility.
  * - Viewer and Editor are read-only on the Facility page.
@@ -15,9 +15,9 @@
  */
 
 function clearStoredAuthorization() {
-    localStorage.removeItem("user_name");
-    localStorage.removeItem("user_clearance");
-    localStorage.removeItem("user_position");
+    sessionStorage.removeItem("user_name");
+    sessionStorage.removeItem("user_clearance");
+    sessionStorage.removeItem("user_position");
 }
 
 
@@ -26,7 +26,7 @@ function clearStoredAuthorization() {
 // =====================================================
 
 window.getUserClearance = function () {
-    return localStorage.getItem("user_clearance") || "Viewer";
+    return sessionStorage.getItem("user_clearance") || "Viewer";
 };
 
 window.hasWriteAccess = function () {
@@ -100,18 +100,18 @@ async function initializeFacilityAuthGuard() {
         }
 
         // Store UI metadata only.
-        // Never use localStorage as backend authorization.
-        localStorage.setItem(
+        // Never use sessionStorage as backend authorization.
+        sessionStorage.setItem(
             "user_name",
             staff.name || "Staff"
         );
 
-        localStorage.setItem(
+        sessionStorage.setItem(
             "user_clearance",
             staff.clearance
         );
 
-        localStorage.setItem(
+        sessionStorage.setItem(
             "user_position",
             staff.position || "Staff"
         );

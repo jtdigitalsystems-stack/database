@@ -32,15 +32,18 @@ async function autoDetectFacilityByEmail(email) {
     if (!normalizedEmail || !normalizedEmail.includes("@")) return false;
 
     try {
-        const response = await fetch(`/api/resolve-user?email=${encodeURIComponent(normalizedEmail)}`, {
-            method: "GET",
+        const response = await fetch("/api/resolve-user", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ email: normalizedEmail }),
             cache: "no-store",
-            credentials: "same-origin"
+            credentials: "same-origin",
+            redirect: "error"
         });
 
         const data = await response.json().catch(() => ({}));
 
-        if (!response.ok || !data.success || !data.found || !data.facility_id) {
+        if (!response.ok || !data.success || data.ready !== true) {
             currentFacilityId = null;
             currentFacilityConfig = null;
             auth = null;
@@ -48,12 +51,7 @@ async function autoDetectFacilityByEmail(email) {
             return false;
         }
 
-        const facilityId = String(data.facility_id).trim();
-        if (!facilityId || facilityId === "master" || facilityId.toUpperCase() === "NONE SELECTED") {
-            return false;
-        }
-
-        currentFacilityId = facilityId;
+        currentFacilityId = null;
         return await connectToFacilityNode(normalizedEmail);
     } catch (error) {
         currentFacilityId = null;
@@ -65,8 +63,6 @@ async function autoDetectFacilityByEmail(email) {
 }
 
 async function connectToFacilityNode(email) {
-    if (!currentFacilityId) return false;
-
     try {
         const configResponse = await fetch("/api/login/firebase-config", {
             method: "GET",
@@ -84,10 +80,11 @@ async function connectToFacilityNode(email) {
             throw new Error("Facility Firebase configuration is incomplete.");
         }
 
-        if (String(configData.facility_id || "").trim() !== currentFacilityId) {
-            throw new Error("Facility authentication context changed unexpectedly.");
+        const resolvedFacilityId = String(configData.facility_id || "").trim();
+        if (!resolvedFacilityId || resolvedFacilityId.toLowerCase() === "master" || resolvedFacilityId.toUpperCase() === "NONE SELECTED") {
+            throw new Error("Invalid facility authentication context.");
         }
-
+        currentFacilityId = resolvedFacilityId;
         currentFacilityConfig = configData;
 
 
@@ -207,8 +204,8 @@ async function completeStaffMfa() {
         if (String(data.facility_id || "").trim() !== currentFacilityId) {
             throw new Error("Security verification failed: facility context mismatch.");
         }
-        localStorage.setItem("user_clearance", data.clearancePermission || "Viewer");
-        localStorage.setItem("user_position", data.positionRole || "Staff");
+        sessionStorage.setItem("user_clearance", data.clearancePermission || "Viewer");
+        sessionStorage.setItem("user_position", data.positionRole || "Staff");
         await signOutFirebase();
         displayStatus("Verification successful. Redirecting...", "success");
         window.location.replace("/landing.html");

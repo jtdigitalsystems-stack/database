@@ -8,7 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     /* Staff name */
-    const savedName = localStorage.getItem("user_name");
+    const savedName = sessionStorage.getItem("user_name");
 
     if (savedName) {
         const nameEl = document.getElementById("nav-user-name");
@@ -19,7 +19,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     /* Staff clearance */
-    const savedClearance = localStorage.getItem("user_clearance");
+    const savedClearance = sessionStorage.getItem("user_clearance");
 
     if (savedClearance) {
         const roleEl = document.getElementById("nav-user-role");
@@ -31,7 +31,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     /* Facility name */
     const savedFacilityName =
-        localStorage.getItem("facility_name");
+        sessionStorage.getItem("facility_name");
 
     if (savedFacilityName) {
         const facilityEl =

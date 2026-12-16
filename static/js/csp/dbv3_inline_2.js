@@ -96,7 +96,7 @@
         window.initializeLocalRegistryControllers = async function() {
             lucide.createIcons();
 
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+            const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
             if (clearance === 'Viewer') {
                 const addRecordBtn = document.getElementById('btn-add-record');
                 if (addRecordBtn) addRecordBtn.style.display = 'none';
@@ -150,7 +150,7 @@
         }
 
         function toggleEditMode(isEditing) {
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+            const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
             if (clearance === 'Viewer' && isEditing) {
                 alert("Insufficient permissions!");
                 return;
@@ -271,7 +271,7 @@
             div.id = rowId;
             div.className = "flex gap-2 items-end bg-white p-2 rounded border border-slate-200";
             
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+            const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
             const isViewer = clearance === 'Viewer';
 
             div.innerHTML = `
@@ -567,7 +567,7 @@
         function applyActiveRegistryFilters() {
             const tbody = document.getElementById('master-table-body');
             if (!tbody) return;
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+            const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
 
             const searchVal = normalizeFilterText(document.getElementById('table-search')?.value);
             const filterVlEligibility = normalizeFilterText(document.getElementById('filter-vl-eligibility')?.value);
@@ -1027,7 +1027,7 @@
         }
 
         async function saveClientData() {
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+            const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
             if (clearance === 'Viewer') {
                 alert("SECURITY ACCESS DENIED: Missing required modification permissions.");
                 return;
@@ -1286,7 +1286,7 @@
         }
 
         async function deleteClientRecord(uic) {
-            const clearance = localStorage.getItem('user_clearance') || 'Viewer';
+            const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
 
             if (clearance === 'Viewer') {
                 alert("SECURITY ACCESS DENIED: Missing required deletion permissions.");

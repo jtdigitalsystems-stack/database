@@ -752,15 +752,24 @@ def resources_page():
 # RESOLVE STAFF FACILITY
 # =========================================================
 
-@app.route("/api/resolve-user", methods=["GET"])
+@app.route("/api/resolve-user", methods=["POST"])
 @rate_limit_auth("resolve_user", 10)
 
 def resolve_user():
     try:
+        # This pre-authentication endpoint accepts only same-origin JSON POSTs.
+        # Email addresses must never be placed in URLs/query strings.
+        if not _mfa_request_origin_valid():
+            return generic_login_failure(403)
+        if not request.is_json:
+            return generic_login_failure(400)
         if mother_db is None:
             return generic_login_failure(503)
 
-        email = str(request.args.get("email", "")).strip().lower()
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return generic_login_failure(400)
+        email = str(payload.get("email", "")).strip().lower()
         if not valid_email(email):
             clear_pending_login()
             return generic_login_failure()
@@ -794,11 +803,10 @@ def resolve_user():
             return generic_login_failure()
 
         set_pending_login(email, facility_id)
-        return jsonify({
-            "success": True,
-            "found": True,
-            "facility_id": facility_id
-        }), 200
+        # Keep tenant identifiers out of the pre-authentication response.
+        # The following same-origin pending-login config endpoint supplies the
+        # Firebase configuration after the server has bound the pending login.
+        return jsonify({"success": True, "ready": True}), 200
 
     except Exception as error:
         print("Staff facility resolution failed:", repr(error))
@@ -5606,7 +5614,9 @@ def unified_client_directory():
 @app.after_request
 def apply_data_central_response_hardening(response):
     """Apply conservative headers without changing application workflows."""
-    if request.path.startswith("/api/"):
+    # Never allow HTML application pages or API responses to be stored by
+    # browsers/shared caches. These pages may expose sensitive operational data.
+    if request.path.startswith("/api/") or response.mimetype == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
