@@ -4,4 +4,3 @@ python-dotenv
 firebase-admin
 gunicorn
 cryptography>=42,<47
-qrcode>=8.2,<9.0

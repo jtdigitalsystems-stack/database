@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PrEP Client Registry Logs</title>
     <script src="{{ url_for('static', filename='vendor/lucide/lucide-0.462.0.min.js') }}"></script>
-    <script src="{{ url_for('static', filename='vendor/qrcodejs/qrcode-1.0.0.min.js') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/csp/prepdb_inline_1.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
 </head>
@@ -156,10 +155,6 @@
                                             <a id="view-ohasis-url" href="#" target="_blank" class="text-indigo-600 hover:text-indigo-800 font-medium font-mono underline break-all text-[11px]">---</a>
                                         </p>
                                     </div>
-                                    <div id="view-barcode-zone" class="mt-2 p-2 bg-slate-50 border border-slate-200 rounded-lg inline-block w-fit hidden">
-                                        <div id="canvas-barcode-display" class="bg-white p-1 rounded border border-slate-100 flex justify-center items-center"></div>
-                                        <p class="text-[9px] font-mono text-center font-bold text-slate-400 mt-1 uppercase tracking-wider">OHASIS Record QR</p>
-                                    </div>
                                 </div>
                             </div>
 
@@ -254,9 +249,6 @@
                         </div>
 
                         <div class="pt-2 flex justify-end gap-2">
-                            <button type="button" id="btn-generate-client-qr" data-csp-click="fd28086c7596" class="bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 rounded-md font-bold text-xs uppercase shadow-sm transition flex items-center gap-1.5">
-                                <i data-lucide="qr-code" class="w-3.5 h-3.5"></i> Generate Client QR
-                            </button>
                             <button type="button" id="btn-edit" class="bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded-md font-bold text-xs uppercase shadow-sm transition flex items-center gap-1.5">
                                 <i data-lucide="edit-3" class="w-3.5 h-3.5"></i> Edit Record Settings
                             </button>

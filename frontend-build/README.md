@@ -7,7 +7,6 @@ The app no longer loads anything from third-party CDNs. These assets are self-ho
 | Tailwind CSS (compiled) | `static/css/tailwind.css` | tailwindcss 3.4.17 |
 | Firebase Web SDK (app + auth) | `static/vendor/firebase/` | firebase 10.12.0 (esbuild bundle) |
 | Lucide icons | `static/vendor/lucide/` | lucide 0.462.0 |
-| QRCode.js | `static/vendor/qrcodejs/` | qrcodejs 1.0.0 |
 | SheetJS | `static/vendor/xlsx/` | xlsx 0.18.5 (Apache-2.0) |
 
 Rebuild after adding/changing Tailwind classes in templates or JS:

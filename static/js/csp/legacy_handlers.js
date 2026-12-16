@@ -14,7 +14,6 @@
       case "8973608603ee": { window.location.href='/support'; break; }
       case "72992b9a59e3": { window.location.href='/art-import'; break; }
       case "83d57512a0c9": { window.closeClientModal(); break; }
-      case "fd28086c7596": { window.generateClientQrLabelFromProfile(); break; }
       case "5863e2805781": { evt.preventDefault();; break; }
       case "190f6cc40da3": { window.runAutomatedUicBirthdayExtractor(el.value); break; }
       case "6d406fe42eca": { window.handleBdayInput(el.value); break; }

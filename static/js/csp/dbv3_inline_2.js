@@ -902,17 +902,6 @@
 
             document.getElementById('input-ohasis-url').value = data.ohasisUrl || '';
 
-            const displayBox = document.getElementById('canvas-barcode-display');
-            const qrContainer = document.getElementById('view-barcode-zone');
-            if (displayBox && qrContainer) {
-                displayBox.innerHTML = '';
-                if (!isNewRecord && data.ohasisUrl && data.ohasisUrl.trim() !== '' && data.ohasisUrl !== '---') {
-                    new QRCode(displayBox, { text: data.ohasisUrl.trim(), width: 100, height: 100 });
-                    qrContainer.classList.remove('hidden');
-                } else {
-                    qrContainer.classList.add('hidden');
-                }
-            }
             
             document.getElementById('input-confirmatory-status').value = data.confirmatoryStatus || 'Pending';
             toggleConfirmatoryFields();
