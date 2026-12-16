@@ -9,3 +9,6 @@ Removed from the project:
 Left in place on purpose: the `generated_serial_code` field on client records and the OHASIS URL field/link (they are client data, not QR code).
 
 Not touched (outside this ZIP): old data in Firestore and your Firestore security rules. If you no longer need them, review and delete the collections `client_identities`, `client_identity_index`, `qr_scan_pairings`, `qr_scan_pairing_index` and `qr_audit_logs`, and drop any rules that mention them. Older documents (`security notes/*.pdf`, `SECURITY_REVIEW_AND_DEPLOYMENT.md`, `ENCRYPTION_SETUP.md`, earlier ZAP notes) still describe the QR feature and need a manual update.
+
+# Unified Client Directory removal
+Removed the Unified Client Directory launcher/panel from `dbv3.html` and `prepdb.html`, deleted `static/js/unified_client_directory.js`, and removed the `/api/client-directory` endpoint from `staff.py`.
