@@ -242,7 +242,8 @@
   }
   function drawBars(target, groups) {
     const max=Math.max(1,...groups.map(g=>g[1]));
-    $(target).innerHTML=groups.length?groups.map(([label,value])=>`<div class="bar-row"><div class="bar-label">${esc(label)}</div><div class="bar-track"><div class="bar-fill" style="width:${Math.max(value?2:0,value/max*100)}%"></div></div><div class="bar-value">${value.toLocaleString()}</div></div>`).join(""):'<div class="empty">No records available.</div>';
+    $(target).innerHTML=groups.length?groups.map(([label,value])=>`<div class="bar-row"><div class="bar-label">${esc(label)}</div><div class="bar-track"><div class="bar-fill" data-width="${Math.max(value?2:0,value/max*100)}"></div></div><div class="bar-value">${value.toLocaleString()}</div></div>`).join(""):'<div class="empty">No records available.</div>';
+    $(target).querySelectorAll('.bar-fill[data-width]').forEach(el=>{ el.style.width=(Number(el.dataset.width)||0)+'%'; });
   }
   function render() {
     const asOf=parseDate($("asOf").value)||parseDate(todayISO());

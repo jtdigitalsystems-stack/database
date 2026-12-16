@@ -81,7 +81,8 @@ const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
             }
 
             // Accept dashboard deep links for a retention filter or a specific client UIC.
-            const deepLinkParams = new URLSearchParams(window.location.search);
+            // The filter travels in the URL fragment (not the query string) so it is never sent to the server.
+            const deepLinkParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
             const requestedRetention = deepLinkParams.get('filter-retention');
             if (requestedRetention) {
                 const retentionSelect = document.getElementById('filter-retention');
@@ -91,7 +92,7 @@ const clearance = sessionStorage.getItem('user_clearance') || 'Viewer';
                     applyActiveRegistryFilters();
                 }
             }
-            if (requestedRetention) window.history.replaceState({}, document.title, window.location.pathname);
+            if (requestedRetention) window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
         } catch (err) {
             const tbody = document.getElementById('master-table-body');
             if (tbody) {

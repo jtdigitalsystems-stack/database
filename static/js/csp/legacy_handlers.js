@@ -1,4 +1,4 @@
-/* CSP-safe delegated handlers migrated from legacy inline HTML attributes. */
+/* CSP-safe delegated event handlers (replace former inline HTML attributes). */
 (() => {
   const events = ["click", "input", "change", "submit", "blur"];
   const dispatch = (evt, el, key) => {

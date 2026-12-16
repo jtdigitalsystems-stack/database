@@ -8,7 +8,7 @@
     {% include 'firebase_config.html' %}
     
     <script type="module" src="{{ url_for('static', filename='js/auth_guard.js') }}"></script>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
 
@@ -37,7 +37,7 @@
 
         <!-- EMBEDDED GOOGLE SLIDES VIEWER -->
         <div class="w-full bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden p-2">
-            <div class="relative w-full overflow-hidden rounded-xl bg-slate-900" style="padding-top: 56.25%;">
+            <div class="relative w-full aspect-video overflow-hidden rounded-xl bg-slate-900">
                 <iframe 
                     id="slides-iframe"
                     src="https://docs.google.com/presentation/d/e/2PACX-1vRaf8doPI6o3umSp24aLiUKord9tdJfOk56JDiUI0T673VFWvDmUwFH2i5e7AAvcr_xQ64TKdnYLfPz/embed?start=false&loop=false&delayms=5000" 

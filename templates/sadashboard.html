@@ -7,10 +7,10 @@
 
     <title>Super Admin Dashboard - Multi-Tenant Control Panel</title>
 
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="{{ url_for('static', filename='vendor/lucide/lucide-0.462.0.min.js') }}"></script>
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/csp/sadashboard_inline_1.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
 </head>
 
 
@@ -669,12 +669,12 @@
         initializeApp,
         getApps,
         getApp
-    } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    } from "{{ url_for('static', filename='vendor/firebase/firebase-app.js') }}";
 
 import {
     getAuth,
     onAuthStateChanged
-} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+} from "{{ url_for('static', filename='vendor/firebase/firebase-auth.js') }}";
 
 
         // =====================================================

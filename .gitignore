@@ -63,3 +63,6 @@ desktop/*.blockmap
 /--save-dev/
 /-ynpm/
 /dump/
+# Frontend build tooling
+node_modules/
+frontend-build/node_modules/

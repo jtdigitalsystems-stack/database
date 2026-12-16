@@ -1,45 +1,43 @@
-// Extracted from templates/navbar.html; execution order preserved.
+// Navbar initialisation. Display details (name, clearance, facility) come from
+// the server session via /api/staff/me and are NOT persisted in browser storage.
 
-document.addEventListener("DOMContentLoaded", () => {
-
-    /* Initialize Lucide icons */
+document.addEventListener("DOMContentLoaded", async () => {
     if (window.lucide) {
-        lucide.createIcons();
+        window.lucide.createIcons();
     }
 
-    /* Staff name */
-    const savedName = sessionStorage.getItem("user_name");
+    // Legacy cleanup: older builds stored the display name in sessionStorage.
+    try { sessionStorage.removeItem("user_name"); sessionStorage.removeItem("facility_name"); } catch (_) {}
 
-    if (savedName) {
-        const nameEl = document.getElementById("nav-user-name");
+    const nameEl = document.getElementById("nav-user-name");
+    const roleEl = document.getElementById("nav-user-role");
+    const facilityEl = document.getElementById("nav-facility-name");
+    if (!nameEl && !roleEl && !facilityEl) {
+        return;
+    }
 
-        if (nameEl) {
-            nameEl.textContent = savedName;
+    try {
+        const response = await fetch("/api/staff/me", {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+        });
+        if (!response.ok) {
+            return;
         }
-    }
-
-    /* Staff clearance */
-    const savedClearance = sessionStorage.getItem("user_clearance");
-
-    if (savedClearance) {
-        const roleEl = document.getElementById("nav-user-role");
-
-        if (roleEl) {
-            roleEl.textContent = `Clearance: ${savedClearance}`;
+        const payload = await response.json();
+        const staff = (payload && payload.staff) || {};
+        if (nameEl && staff.name) {
+            nameEl.textContent = String(staff.name);
         }
-    }
-
-    /* Facility name */
-    const savedFacilityName =
-        sessionStorage.getItem("facility_name");
-
-    if (savedFacilityName) {
-        const facilityEl =
-            document.getElementById("nav-facility-name");
-
-        if (facilityEl) {
-            facilityEl.textContent = savedFacilityName;
+        if (roleEl && staff.clearance) {
+            roleEl.textContent = "Clearance: " + String(staff.clearance);
         }
+        if (facilityEl && staff.facility_name) {
+            facilityEl.textContent = String(staff.facility_name);
+        }
+    } catch (_) {
+        // Navbar details are cosmetic; the page itself enforces access.
     }
-
 });

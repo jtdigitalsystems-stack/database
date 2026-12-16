@@ -1,7 +1,7 @@
 // Extracted from templates/login.html; execution order preserved.
 
-import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { initializeApp, getApps } from "/static/vendor/firebase/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail } from "/static/vendor/firebase/firebase-auth.js";
 
 let auth = null;
 let firebaseApp = null;

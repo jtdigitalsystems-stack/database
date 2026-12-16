@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Data Central · PrEP Import</title><script src="https://cdn.tailwindcss.com"></script><script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script><link rel="stylesheet" href="{{ url_for('static', filename='css/csp/prep_upload_inline_1.css') }}"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Data Central · PrEP Import</title><script src="{{ url_for('static', filename='vendor/xlsx/xlsx-0.18.5.full.min.js') }}"></script><link rel="stylesheet" href="{{ url_for('static', filename='css/csp/prep_upload_inline_1.css') }}">    <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
+</head>
 <body class="bg-slate-50 text-slate-800 min-h-screen">
 <header class="bg-white border-b border-slate-200"><div class="max-w-7xl mx-auto px-5 py-4 flex items-center justify-between gap-4"><div><div class="text-xs uppercase tracking-widest font-black text-teal-700">Data Central</div><h1 class="text-xl font-bold">PrEP Data Import</h1><p class="text-sm text-slate-500">Map a facility spreadsheet into the PrEP Client Registry.</p></div><span class="text-xs font-bold rounded-full bg-amber-50 border border-amber-200 text-amber-800 px-3 py-1">Review before import</span></div></header>
 <main class="max-w-[1600px] mx-auto p-4 md:p-5 space-y-4">

@@ -6,8 +6,7 @@
     <meta name="referrer" content="same-origin">
     <title>QR Scanner &amp; Client Directory | DATABASE</title>
 
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="{{ url_for('static', filename='vendor/lucide/lucide-0.462.0.min.js') }}"></script>
 
     <style>
         html, body { min-height: 100%; }
@@ -23,6 +22,7 @@
             #qr-directory-main #ucd-panel { min-height: 680px; }
         }
     </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
 </head>
 
 <body class="qr-directory-page bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">

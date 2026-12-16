@@ -101,10 +101,9 @@ async function initializeFacilityAuthGuard() {
 
         // Store UI metadata only.
         // Never use sessionStorage as backend authorization.
-        sessionStorage.setItem(
-            "user_name",
-            staff.name || "Staff"
-        );
+        // The staff display name is personal data: keep it out of browser
+        // storage. The navbar reads it from /api/staff/me when needed.
+        sessionStorage.removeItem("user_name");
 
         sessionStorage.setItem(
             "user_clearance",

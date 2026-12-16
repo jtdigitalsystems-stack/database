@@ -1,0 +1,17 @@
+{
+  "name": "tenant-db-frontend-build",
+  "private": true,
+  "description": "Build tooling for self-hosted frontend assets (Tailwind CSS + Firebase web SDK bundle).",
+  "scripts": {
+    "build:css": "tailwindcss -c tailwind.config.js -i input.css -o ../static/css/tailwind.css --minify",
+    "build:firebase": "esbuild src/firebase-app.js src/firebase-auth.js --bundle --splitting --format=esm --minify --target=es2020 --outdir=../static/vendor/firebase",
+    "build": "npm run build:css && npm run build:firebase"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "tailwindcss": "3.4.17"
+  },
+  "dependencies": {
+    "firebase": "10.12.0"
+  }
+}

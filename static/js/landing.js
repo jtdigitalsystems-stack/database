@@ -213,7 +213,7 @@ async function loadHubContextData() {
             document.querySelectorAll('[data-retention-filter]').forEach(button => {
                 button.addEventListener('click', () => {
                     const filter = button.getAttribute('data-retention-filter') || '';
-                    window.location.href = `/dbv3.html?filter-retention=${encodeURIComponent(filter)}`;
+                    window.location.href = `/dbv3.html#filter-retention=${encodeURIComponent(filter)}`;
                 });
             });
             loadRetentionMiniDashboard();

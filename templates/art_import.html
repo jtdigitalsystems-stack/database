@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Data Central · ART Import</title>
-<script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="{{ url_for('static', filename='vendor/xlsx/xlsx-0.18.5.full.min.js') }}"></script>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/csp/art_import_inline_1.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
 </head>
 <body class="bg-slate-50 text-slate-800 min-h-screen">
 <header class="bg-white border-b border-slate-200">

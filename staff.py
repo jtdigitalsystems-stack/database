@@ -5609,6 +5609,39 @@ def unified_client_directory():
 
 
 # =========================================================
+# HTTP -> HTTPS ENFORCEMENT (production only)
+# =========================================================
+def _allowed_public_hosts():
+    raw = os.getenv("ALLOWED_HOSTS", "").strip()
+    return [h.strip().lower() for h in raw.split(",") if h.strip()]
+
+
+@app.before_request
+def enforce_https_in_production():
+    """Redirect plain-HTTP requests (as seen by the reverse proxy) to HTTPS.
+
+    The redirect target host must be listed in ALLOWED_HOSTS so a forged Host
+    header can never turn this into an open redirect. If ALLOWED_HOSTS is not
+    set the redirect is skipped (configure it at Cloudflare/Render instead).
+    """
+    if not (os.getenv("RENDER") or os.getenv("APP_ENV", "").lower() == "production"):
+        return None
+    proto = (request.headers.get("X-Forwarded-Proto", "") or "").split(",")[0].strip().lower()
+    if not proto:
+        try:
+            import json as _json
+            proto = str(_json.loads(request.headers.get("CF-Visitor", "{}")).get("scheme", "")).lower()
+        except Exception:
+            proto = ""
+    if proto != "http":
+        return None
+    host = (request.host or "").split(":")[0].lower()
+    if host not in _allowed_public_hosts():
+        return None
+    return redirect("https://" + host + request.full_path.rstrip("?"), code=301)
+
+
+# =========================================================
 # ADDITIONAL RESPONSE HARDENING (security update)
 # =========================================================
 @app.after_request
@@ -5623,6 +5656,7 @@ def apply_data_central_response_hardening(response):
     response.headers.pop("Server", None)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["Referrer-Policy"] = "no-referrer" if request.path.startswith("/qr-scan/") else "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
     if os.getenv("RENDER") or os.getenv("APP_ENV", "").lower() == "production":
@@ -5633,10 +5667,9 @@ def apply_data_central_response_hardening(response):
     nonce = getattr(g, "csp_nonce", "")
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
-        "form-action 'self'; script-src 'self' 'nonce-" + nonce + "' https://cdn.tailwindcss.com "
-        "https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com; "
-        "script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com; "
-        "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.googleusercontent.com; "
+        "form-action 'self'; script-src 'self' 'nonce-" + nonce + "'; "
+        "script-src-attr 'none'; style-src 'self'; "
+        "font-src 'self' data:; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.googleusercontent.com; "
         "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com "
         "https://*.cloudfunctions.net https://identitytoolkit.googleapis.com https://securetoken.googleapis.com "
         "https://firestore.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com "
