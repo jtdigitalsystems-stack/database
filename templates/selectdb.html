@@ -24,7 +24,7 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6 w-full">
             
             <!-- ART CARD BUTTON -->
-            <button onclick="window.location.href='{{ url_for("art_dashboard_page") }}'" class="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:border-teal-500 text-left transition-all duration-300 flex flex-col justify-between h-56">
+            <button data-csp-nav="{{ url_for('art_dashboard_page') }}" class="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:border-teal-500 text-left transition-all duration-300 flex flex-col justify-between h-56">
                 <div class="space-y-4">
                     <div class="w-12 h-12 rounded-xl bg-teal-50 text-teal-600 border border-teal-100 flex items-center justify-center group-hover:bg-teal-600 group-hover:text-white transition-colors duration-300">
                         <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -44,7 +44,7 @@
             </button>
 
             <!-- PrEP CARD BUTTON -->
-            <button onclick="window.location.href='{{ url_for("prep_dashboard_page") }}'" class="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:border-indigo-500 text-left transition-all duration-300 flex flex-col justify-between h-56">
+            <button data-csp-nav="{{ url_for('prep_dashboard_page') }}" class="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:border-indigo-500 text-left transition-all duration-300 flex flex-col justify-between h-56">
                 <div class="space-y-4">
                     <div class="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors duration-300">
                         <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -69,5 +69,6 @@
         Developed by the MNE Team of LAKAN Network 2026. For the use of LAKAN Network only.[cite: 7]
     </footer>
 
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>

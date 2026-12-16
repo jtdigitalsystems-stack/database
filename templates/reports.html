@@ -80,5 +80,6 @@
   <p class="footer-note">VL cascade follows the reference logic from vl.html: unique clients, VL testing within the rolling 12-month window, alive-on-ART only; undetectable is a subset of suppressed and means ≤50 copies/mL. Data source: authenticated facility endpoint <code>/api/art/registry</code>. This page does not query Firebase directly or accept a facility ID from the browser. Confirm the definitions of local outcome and refill-date fields with your facility before using this report for official submission.</p>
 </main>
 <script src="{{ url_for('static', filename='js/csp/reports_inline_1.js') }}"></script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>

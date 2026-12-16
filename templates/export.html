@@ -223,7 +223,7 @@
                         <button
                             type="button"
                             id="export-active-button"
-                            onclick="executeRegistryCsvExtraction('active')"
+                            data-csp-click="212ed18b40c7"
                             class="bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs uppercase tracking-wide py-3.5 px-4 rounded-xl shadow-lg shadow-teal-600/10 transition flex items-center justify-center gap-2"
                         >
                             <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
@@ -233,7 +233,7 @@
                         <button
                             type="button"
                             id="export-deleted-button"
-                            onclick="executeRegistryCsvExtraction('deleted')"
+                            data-csp-click="179d1a2d0379"
                             class="bg-slate-800 hover:bg-slate-900 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs uppercase tracking-wide py-3.5 px-4 rounded-xl shadow-lg shadow-slate-800/10 transition flex items-center justify-center gap-2"
                         >
                             <i data-lucide="archive-restore" class="w-4 h-4"></i>
@@ -260,5 +260,6 @@
 
 <script src="{{ url_for('static', filename='js/csp/export_inline_1.js') }}"></script>
 
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>

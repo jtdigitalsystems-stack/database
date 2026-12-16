@@ -29,6 +29,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    g,
     session,
     url_for,
     Response,
@@ -147,6 +148,15 @@ def _mfa_request_origin_valid():
 
 app = Flask(__name__)
 
+@app.before_request
+def _set_csp_nonce():
+    g.csp_nonce = secrets.token_urlsafe(18)
+
+@app.context_processor
+def _inject_csp_nonce():
+    return {"csp_nonce": getattr(g, "csp_nonce", "")}
+
+
 # =========================================================
 # FLASK / SESSION SECURITY
 # =========================================================
@@ -250,78 +260,6 @@ def rate_limit_auth(route_key, limit, window_seconds=60):
             return view_func(*args, **kwargs)
         return wrapped
     return decorator
-
-@app.after_request
-def apply_global_security_headers(response):
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
-
-    if os.getenv("RENDER"):
-        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-
-    # CSP — REPORT ONLY
-    csp_policy = (
-        "default-src 'self'; "
-        "object-src 'none'; "
-        "base-uri 'self'; "
-        "frame-ancestors 'none'; "
-        "form-action 'self'"
-    )
-
-    response.headers["Content-Security-Policy-Report-Only"] = csp_policy
-
-    return response
-
-
-
-@app.after_request
-def apply_global_security_headers(response):
-    # Prevent MIME-type sniffing
-    response.headers.setdefault(
-        "X-Content-Type-Options", "nosniff"
-    )
-
-    # Prevent clickjacking
-    response.headers.setdefault(
-        "X-Frame-Options", "DENY"
-    )
-
-    # Control referrer information
-    response.headers.setdefault(
-        "Referrer-Policy",
-        "strict-origin-when-cross-origin"
-    )
-
-    # Restrict browser permissions
-    response.headers.setdefault(
-        "Permissions-Policy",
-        "camera=(self), microphone=(), geolocation=()"
-    )
-
-    # Enable HSTS on Render
-    if os.getenv("RENDER"):
-        response.headers.setdefault(
-            "Strict-Transport-Security",
-            "max-age=31536000"
-        )
-
-    # Content Security Policy — Report-Only Mode
-    # Monitoring only; does not block resources yet.
-    csp_policy = (
-        "default-src 'self'; "
-        "object-src 'none'; "
-        "base-uri 'self'; "
-        "frame-ancestors 'none'; "
-        "form-action 'self'"
-    )
-
-    response.headers["Content-Security-Policy-Report-Only"] = (
-        csp_policy
-    )
-
-    return response
 
 
 @app.after_request
@@ -5660,6 +5598,45 @@ def unified_client_directory():
 # =========================================================
 # RUN
 # =========================================================
+
+
+# =========================================================
+# ADDITIONAL RESPONSE HARDENING (security update)
+# =========================================================
+@app.after_request
+def apply_data_central_response_hardening(response):
+    """Apply conservative headers without changing application workflows."""
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    response.headers.pop("Server", None)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer" if request.path.startswith("/qr-scan/") else "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+    if os.getenv("RENDER") or os.getenv("APP_ENV", "").lower() == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    # Enforced Content Security Policy. This compatibility policy still permits
+    # inline scripts because legacy templates contain inline handlers/scripts;
+    # migrate those to external JS + nonces/hashes before removing unsafe-inline.
+    nonce = getattr(g, "csp_nonce", "")
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "form-action 'self'; script-src 'self' 'nonce-" + nonce + "' https://cdn.tailwindcss.com "
+        "https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com; "
+        "script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com; "
+        "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com "
+        "https://*.cloudfunctions.net https://identitytoolkit.googleapis.com https://securetoken.googleapis.com "
+        "https://firestore.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com "
+        "https://script.google.com https://script.googleusercontent.com; "
+        "frame-src 'self' https://docs.google.com https://accounts.google.com; "
+        "worker-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests"
+    )
+    response.headers.pop("Content-Security-Policy-Report-Only", None)
+    return response
+
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5002"))

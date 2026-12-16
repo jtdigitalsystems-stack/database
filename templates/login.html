@@ -27,7 +27,7 @@
                 <span class="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
                     <i data-lucide="mail" class="w-4 h-4"></i>
                 </span>
-                <input type="email" id="login-email" required autocomplete="username" placeholder="name@facility.gov.ph" onblur="autoDetectFacilityByEmail(this.value)" class="w-full bg-slate-50/50 border border-slate-300 rounded-lg py-2 pl-9 pr-4 text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-500 focus:bg-white transition shadow-sm">
+                <input type="email" id="login-email" required autocomplete="username" placeholder="name@facility.gov.ph" data-csp-blur="51435a479c1b" class="w-full bg-slate-50/50 border border-slate-300 rounded-lg py-2 pl-9 pr-4 text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-500 focus:bg-white transition shadow-sm">
             </div>
         </div>
 
@@ -72,5 +72,6 @@
 </div>
 
 <script type="module" src="{{ url_for('static', filename='js/csp/login_inline_1.js') }}"></script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>

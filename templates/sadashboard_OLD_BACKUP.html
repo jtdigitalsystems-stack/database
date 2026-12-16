@@ -81,7 +81,7 @@
 
                 <button
                     type="button"
-                    onclick="clearFacilityForm()"
+                    data-csp-click="c39b0cb79e77"
                     class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-md font-bold text-xs uppercase transition flex items-center gap-1.5"
                 >
 
@@ -301,7 +301,7 @@
 
                             <button
                                 type="button"
-                                onclick="formatFirebaseConfigInput()"
+                                data-csp-click="ae19cb57d7bc"
                                 class="text-[10px] text-indigo-600 hover:text-indigo-800 font-bold uppercase"
                             >
                                 Format JSON
@@ -331,7 +331,7 @@
 
                         <button
                             type="button"
-                            onclick="deleteFacilityNode()"
+                            data-csp-click="d6b4af346904"
                             id="btn-delete-fac"
                             class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-3 py-2 rounded-md font-bold text-xs uppercase transition hidden"
                         >
@@ -341,7 +341,7 @@
 
                         <button
                             type="button"
-                            onclick="saveFacilityNode()"
+                            data-csp-click="014980c80a6f"
                             class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-md font-bold text-xs uppercase shadow-sm transition flex items-center gap-1.5"
                         >
 
@@ -400,7 +400,7 @@
 
                     <form
                         id="user-provision-form"
-                        onsubmit="event.preventDefault(); saveUserAccount();"
+                        data-csp-submit="ea8ad01b4796"
                         class="space-y-2.5 bg-slate-50 p-3 rounded-lg border border-slate-200"
                     >
 
@@ -515,7 +515,7 @@
 
                             <button
                                 type="button"
-                                onclick="clearUserForm()"
+                                data-csp-click="af214f7272dd"
                                 class="bg-slate-200 hover:bg-slate-300 text-slate-700 px-2.5 py-1 rounded text-[11px] font-bold uppercase transition"
                             >
                                 Reset
@@ -603,7 +603,7 @@
          FIREBASE + SUPERADMIN CONTROLLER
     ========================================================== -->
 
-    <script type="module">
+    <script type="module" nonce="{{ csp_nonce }}">
 
         import {
             initializeApp,
@@ -3109,3 +3109,4 @@
         }
 
     </script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>

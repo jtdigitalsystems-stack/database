@@ -1,0 +1,8 @@
+DATA CENTRAL — CSP ENFORCEMENT UPDATE
+
+The staff and SuperAdmin Flask apps now emit Content-Security-Policy (enforced), not Report-Only.
+The policy is restrictive by default and allowlists the external services currently used.
+
+Important: script-src still includes unsafe-inline for compatibility with legacy inline handlers/scripts.
+This is not a strict nonce/hash CSP and does not fully mitigate inline-script XSS. A follow-up refactor
+must externalize remaining inline code and remove unsafe-inline. See SECURITY_REVIEW_AND_DEPLOYMENT.md.

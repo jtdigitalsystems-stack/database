@@ -19,6 +19,7 @@ from flask import (
     render_template,
     jsonify,
     request,
+    g,
     session,
     redirect,
     url_for
@@ -44,6 +45,15 @@ app = Flask(
     static_folder="static"
 )
 
+@app.before_request
+def _set_csp_nonce():
+    g.csp_nonce = secrets.token_urlsafe(18)
+
+@app.context_processor
+def _inject_csp_nonce():
+    return {"csp_nonce": getattr(g, "csp_nonce", "")}
+
+
 app.secret_key = os.getenv(
     "FLASK_SECRET_KEY"
 )
@@ -60,7 +70,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = (
     os.getenv(
         "FLASK_SESSION_COOKIE_SECURE",
-        "false"
+        "true" if (os.getenv("RENDER") or os.getenv("APP_ENV", "").lower() == "production") else "false"
     ).strip().lower()
     == "true"
 )
@@ -5941,3 +5951,35 @@ if __name__ == "__main__":
         port=int(os.getenv("SUPERADMIN_PORT", "5001")),
         debug=os.getenv("FLASK_DEBUG", "false").lower() == "true"
     )
+
+
+@app.after_request
+def apply_superadmin_response_hardening(response):
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    response.headers.pop("Server", None)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if os.getenv("RENDER") or os.getenv("APP_ENV", "").lower() == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    nonce = getattr(g, "csp_nonce", "")
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "form-action 'self'; script-src 'self' 'nonce-" + nonce + "' https://cdn.tailwindcss.com "
+        "https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com; "
+        "script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com; "
+        "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com "
+        "https://*.cloudfunctions.net https://identitytoolkit.googleapis.com https://securetoken.googleapis.com "
+        "https://firestore.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com "
+        "https://script.google.com https://script.googleusercontent.com; "
+        "frame-src 'self' https://docs.google.com https://accounts.google.com; "
+        "worker-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests"
+    )
+    response.headers.pop("Content-Security-Policy-Report-Only", None)
+    return response
+

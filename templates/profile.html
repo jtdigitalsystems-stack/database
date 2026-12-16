@@ -38,7 +38,7 @@
                 <div class="grid grid-cols-3 gap-3">
                     <div class="col-span-2">
                         <label class="text-[10px] uppercase font-bold text-slate-500 tracking-wider block mb-1">Birthdate</label>
-                        <input type="date" id="profile-bday" oninput="calculateProfileAge(this.value)" class="w-full bg-slate-50/50 border border-slate-300 rounded-lg py-2 px-3 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white transition shadow-sm">
+                        <input type="date" id="profile-bday" data-csp-input="4c949050b173" class="w-full bg-slate-50/50 border border-slate-300 rounded-lg py-2 px-3 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white transition shadow-sm">
                     </div>
                     <div>
                         <label class="text-[10px] uppercase font-bold text-slate-400 tracking-wider block mb-1">Age</label>
@@ -69,7 +69,7 @@
             </div>
 
             <div class="pt-2">
-                <button type="button" onclick="saveProfileChanges()" id="btn-update-profile" class="w-full bg-indigo-600 text-white py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider shadow-md shadow-indigo-100 transition hover:bg-indigo-700 flex items-center justify-center gap-2">
+                <button type="button" data-csp-click="d92abfaf5c70" id="btn-update-profile" class="w-full bg-indigo-600 text-white py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider shadow-md shadow-indigo-100 transition hover:bg-indigo-700 flex items-center justify-center gap-2">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                     Update Profile
                 </button>
@@ -80,5 +80,6 @@
 
     <!-- PROFILE MODULE: all database access is performed by authenticated Flask APIs -->
     <script src="{{ url_for('static', filename='js/csp/profile_inline_1.js') }}"></script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>

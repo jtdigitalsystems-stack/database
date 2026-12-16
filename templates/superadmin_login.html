@@ -175,7 +175,7 @@
          FIREBASE AUTH
     ====================================================== -->
 
-    <script type="module">
+    <script type="module" nonce="{{ csp_nonce }}">
 
         import {
             initializeApp,
@@ -622,6 +622,7 @@
 
     </script>
 
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 
 </html>

@@ -80,7 +80,7 @@
                         <button type="button" id="btn-add-record" class="bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs uppercase tracking-wide px-3 py-1.5 rounded-md shadow-sm transition flex items-center gap-1.5">
                             <i data-lucide="plus-circle" class="w-4 h-4"></i> Add Record
                         </button>
-                        <button type="button" id="btn-import-record" onclick="window.location.href='/art-import'" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs uppercase tracking-wide px-3 py-1.5 rounded-md shadow-sm transition flex items-center gap-1.5">
+                        <button type="button" id="btn-import-record" data-csp-click="72992b9a59e3" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs uppercase tracking-wide px-3 py-1.5 rounded-md shadow-sm transition flex items-center gap-1.5">
                             <i data-lucide="file-up" class="w-4 h-4"></i> Import Record
                         </button>
                     </div>
@@ -133,7 +133,7 @@
                         <span id="view-patient-code" class="text-indigo-600 font-black">---</span>
                     </div>
                 </div>
-                <button type="button" onclick="window.closeClientModal()" class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-600 transition">
+                <button type="button" data-csp-click="83d57512a0c9" class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-600 transition">
                     <i data-lucide="x" class="w-5 h-5"></i>
                 </button>
             </header>
@@ -282,7 +282,7 @@
                     </section>
 
                     <!-- EDIT FORM SPLIT LAYOUT -->
-                    <form id="wrapper-edit" class="hidden h-full flex flex-col" onsubmit="event.preventDefault();">
+                    <form id="wrapper-edit" class="hidden h-full flex flex-col" data-csp-submit="5863e2805781">
                         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 flex-1 items-start">
                             
                             <!-- LEFT COLUMN: DEMOGRAPHICS (Sticky) -->
@@ -301,11 +301,11 @@
                                         </div>
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-teal-700 block">UIC</label>
-                                            <input type="text" id="input-uic" placeholder="e.g. ENJO0108161998" oninput="window.runAutomatedUicBirthdayExtractor(this.value)" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono font-bold focus:border-teal-500 focus:outline-none">
+                                            <input type="text" id="input-uic" placeholder="e.g. ENJO0108161998" data-csp-input="190f6cc40da3" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono font-bold focus:border-teal-500 focus:outline-none">
                                         </div>
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block">Birthdate</label>
-                                            <input type="date" id="input-bday" oninput="window.handleBdayInput(this.value)" class="w-full bg-slate-100 border border-slate-300 rounded p-1.5 text-xs font-mono text-slate-700 focus:outline-none cursor-not-allowed" readonly>
+                                            <input type="date" id="input-bday" data-csp-input="6d406fe42eca" class="w-full bg-slate-100 border border-slate-300 rounded p-1.5 text-xs font-mono text-slate-700 focus:outline-none cursor-not-allowed" readonly>
                                         </div>
                                     </div>
                                     <p class="text-[9px] text-slate-400 italic font-medium -mt-2">Birthdate autosets when UIC is exactly 14 characters long.</p>
@@ -340,7 +340,7 @@
 
                                     <!-- Contact and Email -->
                                     <div class="grid grid-cols-2 gap-3">
-                                        <div><label class="text-[10px] uppercase font-bold text-slate-500 block">Contact Number</label><input type="tel" id="input-contact" placeholder="e.g., 09171234567" oninput="this.value = this.value.replace(/[^0-9]/g, '')" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:border-teal-500 focus:outline-none"></div>
+                                        <div><label class="text-[10px] uppercase font-bold text-slate-500 block">Contact Number</label><input type="tel" id="input-contact" placeholder="e.g., 09171234567" data-csp-input="1797d527bf3e" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:border-teal-500 focus:outline-none"></div>
                                         <div><label class="text-[10px] uppercase font-bold text-slate-500 block">Email Address</label><input type="email" id="input-email" placeholder="e.g., client@domain.com" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:border-teal-500 focus:outline-none"></div>
                                     </div>
 
@@ -370,7 +370,7 @@
                                     <div class="grid grid-cols-2 gap-3">
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block">Client Inception</label>
-                                            <select id="input-inception" onchange="window.toggleConditionalFields()" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:border-teal-500 focus:outline-none">
+                                            <select id="input-inception" data-csp-change="727c346ff701" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:border-teal-500 focus:outline-none">
                                                 <option value="OPD">OPD</option>
                                                 <option value="Trans-in">Trans-in</option>
                                                 <option value="Referred">Referred</option>
@@ -386,10 +386,10 @@
                                                     <option value="Trans-out">Trans-out</option>
                                                 </select>
                                                 <label class="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-bold text-rose-700 cursor-pointer select-none">
-                                                    <input type="checkbox" id="input-mark-deceased" onchange="window.handleOutcomeTick('Deceased', this.checked)" class="h-4 w-4 accent-rose-600"> Deceased
+                                                    <input type="checkbox" id="input-mark-deceased" data-csp-change="19182ea8b793" class="h-4 w-4 accent-rose-600"> Deceased
                                                 </label>
                                                 <label class="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-700 cursor-pointer select-none">
-                                                    <input type="checkbox" id="input-mark-transout" onchange="window.handleOutcomeTick('Trans-out', this.checked)" class="h-4 w-4 accent-amber-600"> Trans-out
+                                                    <input type="checkbox" id="input-mark-transout" data-csp-change="2875bd54399b" class="h-4 w-4 accent-amber-600"> Trans-out
                                                 </label>
                                             </div>
                                         </div>
@@ -407,7 +407,7 @@
 
                                     <div class="border-t border-slate-100 pt-3">
                                         <div class="grid grid-cols-2 gap-3">
-                                            <div><label class="text-[10px] uppercase font-bold text-slate-500 block">HIV T0 Test Date</label><input type="date" id="input-t0-date" oninput="window.calculateTOT(this.value, document.getElementById('input-art-date').value)" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:outline-none"></div>
+                                            <div><label class="text-[10px] uppercase font-bold text-slate-500 block">HIV T0 Test Date</label><input type="date" id="input-t0-date" data-csp-input="51b526db3c90" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:outline-none"></div>
                                             <div>
                                                 <label class="text-[10px] uppercase font-bold text-slate-500 block">T0 Result</label>
                                                 <select id="input-t0-result" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none">
@@ -436,13 +436,13 @@
                                         <div class="flex items-center justify-between mb-2">
                                             <label class="text-[10px] uppercase font-bold text-slate-500">History of OIs?</label>
                                             <div class="relative inline-block w-10 h-5 align-middle select-none">
-                                                <input type="checkbox" id="input-oi-history" onchange="window.toggleOIContainer()" class="toggle-checkbox absolute block w-5 h-5 rounded-full bg-white border-4 appearance-none cursor-pointer outline-none"/>
+                                                <input type="checkbox" id="input-oi-history" data-csp-change="284eda23720a" class="toggle-checkbox absolute block w-5 h-5 rounded-full bg-white border-4 appearance-none cursor-pointer outline-none"/>
                                                 <label for="input-oi-history" class="toggle-label block overflow-hidden h-5 rounded-full bg-slate-300 cursor-pointer"></label>
                                             </div>
                                         </div>
                                         <div id="oi-container" class="hidden space-y-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
                                             <div id="oi-list" class="space-y-2"></div>
-                                            <button type="button" onclick="window.addOIField()" class="w-full py-1.5 border-2 border-dashed border-slate-300 rounded text-slate-500 hover:border-teal-500 hover:text-teal-600 transition text-[10px] font-bold uppercase flex items-center justify-center gap-1">
+                                            <button type="button" data-csp-click="26892f383c86" class="w-full py-1.5 border-2 border-dashed border-slate-300 rounded text-slate-500 hover:border-teal-500 hover:text-teal-600 transition text-[10px] font-bold uppercase flex items-center justify-center gap-1">
                                                 <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Add OI entry
                                             </button>
                                         </div>
@@ -454,7 +454,7 @@
                                     <div class="grid grid-cols-2 gap-3">
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block">Date Enrolled to ART</label>
-                                            <input type="date" id="input-art-date" oninput="window.calculateTOT(document.getElementById('input-t0-date').value, this.value)" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:outline-none focus:border-teal-500">
+                                            <input type="date" id="input-art-date" data-csp-input="fdb604ca82a1" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:outline-none focus:border-teal-500">
                                         </div>
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-slate-400 block">Turn Around Time (TOT)</label>
@@ -481,7 +481,7 @@
                                         <div class="flex items-center justify-between">
                                             <span class="text-[10px] uppercase font-bold text-slate-500 block">IPT Prophylaxis</span>
                                             <div class="relative inline-block w-10 h-5 align-middle select-none">
-                                                <input type="checkbox" id="input-ipt" onchange="window.toggleProphylaxisFields('ipt')" class="toggle-checkbox absolute block w-5 h-5 rounded-full bg-white border-4 appearance-none cursor-pointer outline-none"/>
+                                                <input type="checkbox" id="input-ipt" data-csp-change="e2de1496cabb" class="toggle-checkbox absolute block w-5 h-5 rounded-full bg-white border-4 appearance-none cursor-pointer outline-none"/>
                                                 <label for="input-ipt" class="toggle-label block overflow-hidden h-5 rounded-full bg-slate-300 cursor-pointer"></label>
                                             </div>
                                         </div>
@@ -493,7 +493,7 @@
                                         <div class="flex items-center justify-between border-t border-slate-50 pt-2">
                                             <span class="text-[10px] uppercase font-bold text-slate-500 block">CPT Prophylaxis</span>
                                             <div class="relative inline-block w-10 h-5 align-middle select-none">
-                                                <input type="checkbox" id="input-cpt" onchange="window.toggleProphylaxisFields('cpt')" class="toggle-checkbox absolute block w-5 h-5 rounded-full bg-white border-4 appearance-none cursor-pointer outline-none"/>
+                                                <input type="checkbox" id="input-cpt" data-csp-change="83a11de1a9a6" class="toggle-checkbox absolute block w-5 h-5 rounded-full bg-white border-4 appearance-none cursor-pointer outline-none"/>
                                                 <label for="input-cpt" class="toggle-label block overflow-hidden h-5 rounded-full bg-slate-300 cursor-pointer"></label>
                                             </div>
                                         </div>
@@ -504,7 +504,7 @@
 
                                         <div class="border-t border-slate-100 pt-2">
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block">Tuberculosis (TB) Status</label>
-                                            <select id="input-tb-status" onchange="window.toggleTbFields()" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none focus:border-teal-500 mt-1">
+                                            <select id="input-tb-status" data-csp-change="15c8527ecf6f" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none focus:border-teal-500 mt-1">
                                                 <option value="No active TB">No active TB</option>
                                                 <option value="MTB">MTB</option>
                                                 <option value="Active TB">Active TB</option>
@@ -524,7 +524,7 @@
                                     <div class="grid grid-cols-2 gap-3">
                                         <div class="col-span-2">
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block">Confirmatory Status</label>
-                                            <select id="input-confirmatory-status" onchange="window.toggleConfirmatoryFields()" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none focus:border-teal-500">
+                                            <select id="input-confirmatory-status" data-csp-change="199fc3f028b2" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none focus:border-teal-500">
                                                 <option value="Pending">Pending</option>
                                                 <option value="Done">Done</option>
                                             </select>
@@ -555,7 +555,7 @@
                                     <div class="border-t border-slate-100 pt-3 space-y-2">
                                         <div class="flex justify-between items-center">
                                             <label class="text-[10px] uppercase font-bold text-slate-500">CD4 Records</label>
-                                            <button type="button" onclick="window.addCD4Field()" class="text-teal-600 hover:text-teal-700 font-bold text-[10px] uppercase flex items-center gap-1 bg-teal-50 px-2 py-1 rounded border border-teal-200 transition">
+                                            <button type="button" data-csp-click="87c796790400" class="text-teal-600 hover:text-teal-700 font-bold text-[10px] uppercase flex items-center gap-1 bg-teal-50 px-2 py-1 rounded border border-teal-200 transition">
                                                 <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Add CD4
                                             </button>
                                         </div>
@@ -572,7 +572,7 @@
                                                 <label class="text-[10px] uppercase font-bold text-slate-500">Viral Load Assessments</label>
                                                 <span id="form-vl-status-badge" class="text-[9px] font-bold px-1.5 py-0.5 rounded uppercase bg-slate-100 text-slate-500 border border-slate-200">STATUS: --</span>
                                             </div>
-                                            <button type="button" onclick="window.addVLField()" class="text-rose-600 hover:text-rose-700 font-bold text-[10px] uppercase flex items-center gap-1 bg-rose-50 px-2 py-1 rounded border border-rose-200 transition">
+                                            <button type="button" data-csp-click="5988c4a5d904" class="text-rose-600 hover:text-rose-700 font-bold text-[10px] uppercase flex items-center gap-1 bg-rose-50 px-2 py-1 rounded border border-rose-200 transition">
                                                 <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Add VL
                                             </button>
                                         </div>
@@ -597,11 +597,11 @@
                                     <div class="grid grid-cols-2 gap-3">
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block">Date Dispensed</label>
-                                            <input type="date" id="input-dispense-date" onchange="window.calculateRefillDates()" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:outline-none focus:border-teal-500">
+                                            <input type="date" id="input-dispense-date" data-csp-change="fa492ed7fec1" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs font-mono focus:outline-none focus:border-teal-500">
                                         </div>
                                         <div>
                                             <label class="text-[10px] uppercase font-bold text-slate-500 block"># Pills Dispensed</label>
-                                            <input type="number" id="input-pills-dispensed" placeholder="e.g., 30, 90" oninput="window.calculateRefillDates()" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none focus:border-teal-500">
+                                            <input type="number" id="input-pills-dispensed" placeholder="e.g., 30, 90" data-csp-input="a3fc7d04f113" class="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-xs focus:outline-none focus:border-teal-500">
                                         </div>
                                     </div>
 
@@ -628,7 +628,7 @@
                                     </div>
 
                                     <div class="border border-slate-200 rounded-lg overflow-hidden mt-2">
-                                        <button type="button" onclick="document.getElementById('refill-history-body').classList.toggle('hidden')" class="w-full bg-slate-50 px-3 py-2 flex justify-between items-center border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600 hover:bg-slate-100/70 transition">
+                                        <button type="button" data-csp-click="e7c799e49b6e" class="w-full bg-slate-50 px-3 py-2 flex justify-between items-center border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600 hover:bg-slate-100/70 transition">
                                             <span class="flex items-center gap-1.5"><i data-lucide="history" class="w-3.5 h-3.5 text-slate-500"></i> Refill History Log</span>
                                             <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400"></i>
                                         </button>
@@ -642,7 +642,7 @@
 
                         <!-- Standardized Compact Form Action Buttons -->
                         <div class="pt-3 flex justify-end gap-2 border-t border-slate-200 mt-4 bg-white sticky bottom-0 py-2">
-                            <button type="button" onclick="window.closeClientModal()" class="bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-md font-bold text-xs uppercase transition">Cancel</button>
+                            <button type="button" data-csp-click="83d57512a0c9" class="bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-md font-bold text-xs uppercase transition">Cancel</button>
                             <button type="button" id="btn-save" class="bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded-md font-bold text-xs uppercase shadow-sm transition flex items-center gap-1.5">
                                 <i data-lucide="save" class="w-3.5 h-3.5"></i> Save Record
                             </button>
@@ -659,7 +659,7 @@
     </div>
 
 <!-- SECURE ART API INITIALIZATION -->
-<script>
+<script nonce="{{ csp_nonce }}">
     let artCsrfToken = null;
     let artInitialized = false;
 
@@ -821,7 +821,7 @@
                 <button
                     type="button"
                     id="art-delete-modal-close"
-                    onclick="window.closeArtDeleteModal()"
+                    data-csp-click="6e864b489d91"
                     class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 transition"
                     aria-label="Close"
                 >
@@ -880,7 +880,7 @@
                     <button
                         type="button"
                         id="art-delete-cancel"
-                        onclick="window.closeArtDeleteModal()"
+                        data-csp-click="6e864b489d91"
                         class="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
                     >
                         Cancel
@@ -889,7 +889,7 @@
                     <button
                         type="button"
                         id="art-delete-confirm"
-                        onclick="window.executeArtDelete()"
+                        data-csp-click="7d45e1a8ba90"
                         disabled
                         class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-black transition flex items-center gap-1.5"
                     >
@@ -902,7 +902,7 @@
         </div>
     </div>
 
-    <script>
+    <script nonce="{{ csp_nonce }}">
         console.log('🔥 ART DELETE V1 LOADED - dbv3.html');
         let currentClient = {};
         let isNewRecordMode = false;
@@ -927,7 +927,7 @@
                     <label class="text-[9px] uppercase font-bold text-teal-800">Test Date</label>
                     <input type="date" class="w-full border border-slate-200 bg-white rounded p-1 text-[11px] font-mono focus:outline-none">
                 </div>
-                <button type="button" onclick="document.getElementById('${entryId}').remove()" class="text-rose-400 hover:text-rose-600 p-1 mb-0.5"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+                <button type="button" data-csp-click="b5a6e5319d2b" class="text-rose-400 hover:text-rose-600 p-1 mb-0.5"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
             `;
             zone.appendChild(div);
             lucide.createIcons();
@@ -949,7 +949,7 @@
                     <label class="text-[9px] uppercase font-bold text-rose-800">Test Date</label>
                     <input type="date" class="w-full border border-slate-200 bg-white rounded p-1 text-[11px] font-mono focus:outline-none">
                 </div>
-                <button type="button" onclick="document.getElementById('${entryId}').remove()" class="text-rose-400 hover:text-rose-600 p-1 mb-0.5"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+                <button type="button" data-csp-click="b5a6e5319d2b" class="text-rose-400 hover:text-rose-600 p-1 mb-0.5"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
             `;
             zone.appendChild(div);
             lucide.createIcons();
@@ -1175,7 +1175,7 @@
                     <label class="text-[9px] uppercase font-bold text-slate-400">Diagnosis Date</label>
                     <input type="date" value="${escapeHtml(date)}" ${isViewer ? 'disabled' : ''} class="w-full border border-slate-200 rounded p-1 text-[11px] font-mono focus:outline-none focus:border-teal-500">
                 </div>
-                <button type="button" onclick="document.getElementById('${rowId}').remove()" class="text-rose-400 hover:text-rose-600 p-1 mb-0.5 ${isViewer ? 'hidden' : ''}">
+                <button type="button" data-csp-click="85877423c463" class="text-rose-400 hover:text-rose-600 p-1 mb-0.5 ${isViewer ? 'hidden' : ''}">
                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                 </button>
             `;
@@ -2386,5 +2386,6 @@
         window.runAutomatedUicBirthdayExtractor = runAutomatedUicBirthdayExtractor;
         window.deleteClientRecord = deleteClientRecord;
     </script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>

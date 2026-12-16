@@ -1,4 +1,4 @@
-<script>
+<script nonce="{{ csp_nonce }}">
     window.firebaseConfig = {
         apiKey: "{{ firebase_config.apiKey }}",
         authDomain: "{{ firebase_config.authDomain }}",
@@ -9,3 +9,4 @@
         measurementId: "{{ firebase_config.measurementId }}"
     };
 </script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>

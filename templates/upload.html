@@ -67,7 +67,7 @@
 
         <!-- STEP 1: COLLAPSIBLE FILE SELECTION ZONE -->
         <section class="bg-white border border-slate-200 rounded-xl shadow-sm flex-shrink-0 overflow-hidden">
-            <button type="button" onclick="toggleUploadAccordion()" class="w-full bg-slate-50 px-3 py-2 flex justify-between items-center border-b border-slate-200 text-xs font-bold uppercase text-slate-700 hover:bg-slate-100/70 transition">
+            <button type="button" data-csp-click="3d2497a4b21e" class="w-full bg-slate-50 px-3 py-2 flex justify-between items-center border-b border-slate-200 text-xs font-bold uppercase text-slate-700 hover:bg-slate-100/70 transition">
                 <span class="flex items-center gap-1.5">
                     <i data-lucide="upload-cloud" class="w-4 h-4 text-teal-600"></i>
                     1. File Upload & Source Control
@@ -82,10 +82,10 @@
                 <div class="flex flex-col sm:flex-row items-center gap-3">
                     <input type="file" id="input-file-uploader" accept=".csv, .xlsx, .xls" class="block w-full text-xs text-slate-500 file:mr-3 file:py-1 file:px-3 file:rounded-md file:border-0 file:text-[11px] file:font-bold file:uppercase file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer">
                     <div class="flex items-center gap-2 flex-shrink-0">
-                        <button type="button" onclick="autoMatchDropdowns()" id="btn-auto-match" disabled class="bg-indigo-50 text-indigo-300 border border-indigo-100 px-3 py-1 rounded-md text-xs font-bold uppercase transition flex items-center gap-1 cursor-not-allowed">
+                        <button type="button" data-csp-click="06e3e284d1a9" id="btn-auto-match" disabled class="bg-indigo-50 text-indigo-300 border border-indigo-100 px-3 py-1 rounded-md text-xs font-bold uppercase transition flex items-center gap-1 cursor-not-allowed">
                             <i data-lucide="wand-2" class="w-3.5 h-3.5"></i> Auto-Match
                         </button>
-                        <button type="button" onclick="resetMapperWorkspace()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1 rounded-md text-xs font-bold uppercase transition flex items-center gap-1">
+                        <button type="button" data-csp-click="2c3d9cab2c1f" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1 rounded-md text-xs font-bold uppercase transition flex items-center gap-1">
                             <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Reset
                         </button>
                     </div>
@@ -103,10 +103,10 @@
                 </div>
                 <div class="flex items-center gap-2">
                     <span id="mapped-count-badge" class="text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">0 / 0 Mapped</span>
-                    <button type="button" onclick="generateDataPreview()" class="bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 px-2.5 py-1 rounded-md text-xs font-bold uppercase transition flex items-center gap-1">
+                    <button type="button" data-csp-click="d07cd02924f2" class="bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 px-2.5 py-1 rounded-md text-xs font-bold uppercase transition flex items-center gap-1">
                         <i data-lucide="eye" class="w-3.5 h-3.5"></i> Preview
                     </button>
-                    <button type="button" id="btn-execute-migration" onclick="executeBatchMigration()" disabled class="bg-slate-300 text-slate-500 px-3 py-1 rounded-md text-xs font-black uppercase transition cursor-not-allowed flex items-center gap-1">
+                    <button type="button" id="btn-execute-migration" data-csp-click="04af3bcaf97a" disabled class="bg-slate-300 text-slate-500 px-3 py-1 rounded-md text-xs font-black uppercase transition cursor-not-allowed flex items-center gap-1">
                         <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> Execute Migration
                     </button>
                 </div>
@@ -134,7 +134,7 @@
             <div class="bg-white w-full max-w-5xl max-h-[85vh] rounded-2xl border border-slate-200 p-6 shadow-2xl flex flex-col space-y-4">
                 <div class="flex justify-between items-center border-b border-slate-100 pb-3">
                     <h3 class="text-sm font-bold text-slate-900 uppercase">Mapped Data Migration Preview (First 5 Rows)</h3>
-                    <button type="button" onclick="closePreviewModal()" class="text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+                    <button type="button" data-csp-click="59b86a518500" class="text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
                 </div>
                 
                 <div class="flex-1 overflow-auto border border-slate-200 rounded-xl">
@@ -147,7 +147,7 @@
                 </div>
 
                 <div class="flex justify-end gap-2 pt-2">
-                    <button type="button" onclick="closePreviewModal()" class="bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-lg font-bold text-xs uppercase">Close Preview</button>
+                    <button type="button" data-csp-click="59b86a518500" class="bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-lg font-bold text-xs uppercase">Close Preview</button>
                 </div>
             </div>
         </div>
@@ -159,5 +159,6 @@
 
     <!-- DROPDOWN HEADER MAPPER LOGIC WITH PROGRESS OVERLAY -->
     <script src="{{ url_for('static', filename='js/csp/upload_inline_2.js') }}"></script>
+<script src="{{ url_for('static', filename='js/csp/legacy_handlers.js') }}" defer></script>
 </body>
 </html>
